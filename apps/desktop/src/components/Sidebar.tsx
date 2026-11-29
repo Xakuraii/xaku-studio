@@ -2,6 +2,7 @@ import {
   Activity,
   Captions,
   Cpu,
+  Film,
   FolderKanban,
   Home,
   Moon,
@@ -29,6 +30,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "manual-studio", label: "Manual Studio", icon: Sliders },
   { id: "characters", label: "Characters & Voices", icon: Users },
   { id: "subtitles", label: "Subtitle Studio", icon: Captions },
+  { id: "export", label: "Export & QA", icon: Film },
   { id: "models", label: "Models & Providers", icon: Cpu },
   { id: "settings", label: "Settings", icon: Settings },
 ];
@@ -86,7 +88,7 @@ export function Sidebar() {
       </nav>
 
       <div className="flex items-center justify-between border-t border-border px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">v0.1.0 · Stage 6</span>
+        <span className="text-[11px] text-muted-foreground">v0.1.0 · Stage 7</span>
         <Button
           variant="ghost"
           size="icon"

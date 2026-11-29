@@ -46,6 +46,12 @@ describe("XakuStudio workstation shell", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Khmer Style Settings")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: /Export & QA/i }));
+    expect(
+      screen.getByRole("heading", { name: /Video Export & QA/i })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Render Configuration")).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: /^Projects$/i }));
     expect(screen.getByText("New Project")).toBeInTheDocument();
 

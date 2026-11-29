@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Sidebar } from "@/components/Sidebar";
+import { ExportQaView } from "@/features/export/ExportQaView";
 import { HomeDashboard } from "@/features/home/HomeDashboard";
 import { ModelsProvidersView } from "@/features/models/ModelsProvidersView";
 import { ProjectsView } from "@/features/projects/ProjectsView";
@@ -43,6 +44,8 @@ function AppContent() {
             <CharactersVoicesView />
           ) : activeSection === "subtitles" ? (
             <SubtitleStudioView />
+          ) : activeSection === "export" ? (
+            <ExportQaView />
           ) : activeSection === "models" ? (
             <ModelsProvidersView />
           ) : (

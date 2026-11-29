@@ -6,6 +6,8 @@ import type {
   AudioMixState,
   DialogueSegmentRecord,
   DownloadRecord,
+  ExportHistoryItem,
+  ExportStartResult,
   GlossaryEntryRecord,
   MediaEngineStatus,
   ProjectRecord,
@@ -21,6 +23,7 @@ import type {
   TaskProgressEvent,
   TaskRecord,
   TranscriptPayload,
+  VideoExportConfig,
   VoicePreset,
   VoicePreviewResult,
   WorkerStatus,
@@ -486,6 +489,35 @@ export async function exportSubtitles(input: {
     format: input.format,
     styleId: input.styleId ?? null,
   });
+}
+
+export async function startVideoExport(
+  projectId: string,
+  config: VideoExportConfig
+): Promise<ExportStartResult> {
+  return invoke<ExportStartResult>("start_video_export", {
+    projectId,
+    config,
+  });
+}
+
+export async function listProjectExports(
+  projectId: string
+): Promise<ExportHistoryItem[]> {
+  return invoke<ExportHistoryItem[]>("list_project_exports", { projectId });
+}
+
+export async function revalidateExport(
+  exportId: string
+): Promise<ExportHistoryItem> {
+  return invoke<ExportHistoryItem>("revalidate_export", { exportId });
+}
+
+export async function deleteExportRecord(
+  exportId: string,
+  deleteFile: boolean
+): Promise<void> {
+  return invoke<void>("delete_export_record", { exportId, deleteFile });
 }
 
 export async function subscribeSchedulerEvents(

@@ -350,3 +350,76 @@ export interface SubtitleExportResult {
   cue_count: number;
   content: string;
 }
+
+export interface VideoExportConfig {
+  encoder: "auto" | "libx264" | "h264_nvenc";
+  quality_preset: "fast" | "balanced" | "high";
+  subtitle_mode: "burn_in" | "soft_track" | "both" | "none";
+  audio_source: "dubbed_mix" | "dialogue_bus" | "original";
+  audio_bitrate_kbps: number;
+  style_id: string | null;
+  mask_bottom_subtitle_bar: boolean;
+  mask_height_pct: number;
+  output_filename: string | null;
+}
+
+export interface QaCheckItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  severity: string;
+  detail: string;
+}
+
+export interface AudioQaMetrics {
+  mean_volume_db: number | null;
+  max_volume_db: number | null;
+  silence_segments: number;
+  total_silence_ms: number;
+  is_clipping: boolean;
+  is_effectively_silent: boolean;
+}
+
+export interface ExportQaReport {
+  passed: boolean;
+  file_exists: boolean;
+  file_size_bytes: number;
+  duration_ms: number | null;
+  source_duration_ms: number;
+  duration_delta_ms: number | null;
+  video_codec: string | null;
+  width: number | null;
+  height: number | null;
+  audio_codec: string | null;
+  audio_sample_rate: number | null;
+  subtitle_stream_count: number;
+  subtitle_overlap_count: number;
+  encoder_used: string;
+  audio_metrics: AudioQaMetrics | null;
+  checks: QaCheckItem[];
+  error_message: string | null;
+}
+
+export interface ExportRecord {
+  id: string;
+  project_id: string;
+  output_path: string;
+  format: string;
+  config_json: string;
+  qa_report_json: string;
+  status: string;
+  file_size_bytes: number | null;
+  duration_ms: number | null;
+  created_at: string;
+}
+
+export interface ExportHistoryItem {
+  record: ExportRecord;
+  qa_report: ExportQaReport | null;
+  preview_url: string | null;
+}
+
+export interface ExportStartResult {
+  export: ExportRecord;
+  task: TaskRecord;
+}

@@ -8,6 +8,7 @@ export type NavSection =
   | "manual-studio"
   | "characters"
   | "subtitles"
+  | "export"
   | "models"
   | "settings";
 
