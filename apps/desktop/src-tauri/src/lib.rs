@@ -15,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 
 use core::localization::LocalizationService;
 use core::projects::ProjectManager;
+use core::studio::StudioService;
 use core::transcription::TranscriptionService;
 use database::AppDatabase;
 use downloads::DownloadManager;
@@ -159,7 +160,8 @@ pub fn run() {
                 "Initialized resource-aware task scheduler"
             );
 
-            let project_manager = Arc::new(ProjectManager::new(db.clone(), preview_server));
+            let project_manager = Arc::new(ProjectManager::new(db.clone(), preview_server.clone()));
+            let studio_svc = Arc::new(StudioService::new(db.clone(), preview_server));
             let pm_init = Arc::clone(&project_manager);
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = pm_init.register_existing_assets().await {
@@ -172,6 +174,7 @@ pub fn run() {
             app.manage(task_scheduler);
             app.manage(transcription_svc);
             app.manage(localization_svc);
+            app.manage(studio_svc);
 
             tauri::async_runtime::spawn(async move {
                 info!("Starting persistent Python AI worker");
@@ -230,6 +233,17 @@ pub fn run() {
             commands::localization::synthesize_project_tts,
             commands::localization::synthesize_segment_tts,
             commands::localization::get_segment_audio_urls,
+            commands::studio::update_segment_sync,
+            commands::studio::sync_segment_preview,
+            commands::studio::get_audio_mix_state,
+            commands::studio::build_project_audio_mix,
+            commands::studio::list_subtitle_styles,
+            commands::studio::upsert_subtitle_style,
+            commands::studio::list_subtitles,
+            commands::studio::sync_subtitles_from_segments,
+            commands::studio::upsert_subtitle_cue,
+            commands::studio::delete_subtitle_cue,
+            commands::studio::export_subtitles,
         ])
         .build(tauri::generate_context!())
         .expect("error while building XakuStudio Tauri application")

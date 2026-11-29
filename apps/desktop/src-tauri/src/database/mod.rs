@@ -132,6 +132,37 @@ pub struct GlossaryEntryRecord {
     pub notes: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct SubtitleStyleRecord {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub font_family: String,
+    pub font_size: i64,
+    pub font_weight: i64,
+    pub text_color: String,
+    pub outline_color: String,
+    pub outline_width: f64,
+    pub shadow_color: String,
+    pub shadow_depth: f64,
+    pub bg_opacity: f64,
+    pub alignment: i64,
+    pub margin_v: i64,
+    pub is_default: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct SubtitleRecord {
+    pub id: String,
+    pub project_id: String,
+    pub segment_id: Option<String>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+    pub style_id: Option<String>,
+    pub position_override_json: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AppDatabase {
     pool: SqlitePool,
@@ -1422,5 +1453,295 @@ impl AppDatabase {
             .fetch_one(&self.pool)
             .await
             .map_err(|e| format!("Failed to reload segment: {e}"))
+    }
+
+    pub async fn update_project_settings(
+        &self,
+        project_id: &str,
+        settings_json: &str,
+    ) -> Result<(), String> {
+        let res = sqlx::query(
+            "UPDATE projects SET settings_json = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?2",
+        )
+        .bind(settings_json)
+        .bind(project_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to update project settings: {e}"))?;
+        if res.rows_affected() == 0 {
+            return Err(format!("Project '{project_id}' not found"));
+        }
+        Ok(())
+    }
+
+    pub async fn upsert_media_asset_by_role(&self, asset: &MediaAssetRecord) -> Result<(), String> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| format!("Failed to begin asset transaction: {e}"))?;
+
+        sqlx::query("DELETE FROM media_assets WHERE project_id = ?1 AND role = ?2")
+            .bind(&asset.project_id)
+            .bind(&asset.role)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to replace role asset: {e}"))?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO media_assets (
+                id, project_id, role, file_path, sha256, duration_ms,
+                width, height, fps_num, fps_den, audio_channels, sample_rate, metadata_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "#,
+        )
+        .bind(&asset.id)
+        .bind(&asset.project_id)
+        .bind(&asset.role)
+        .bind(&asset.file_path)
+        .bind(&asset.sha256)
+        .bind(asset.duration_ms)
+        .bind(asset.width)
+        .bind(asset.height)
+        .bind(asset.fps_num)
+        .bind(asset.fps_den)
+        .bind(asset.audio_channels)
+        .bind(asset.sample_rate)
+        .bind(&asset.metadata_json)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to insert role asset: {e}"))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit role asset: {e}"))?;
+        Ok(())
+    }
+
+    pub async fn update_segment_timing_and_sync(
+        &self,
+        segment_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+        sync_mode: &str,
+        speed_ratio: f64,
+        gain_db: f64,
+    ) -> Result<DialogueSegmentRecord, String> {
+        if start_ms < 0 || end_ms <= start_ms {
+            return Err("Invalid segment timing: require 0 <= start_ms < end_ms".to_string());
+        }
+        let valid_modes = ["fit_tempo", "natural", "manual"];
+        if !valid_modes.contains(&sync_mode) {
+            return Err(format!("Unsupported sync_mode '{sync_mode}'"));
+        }
+        let clamped_speed = speed_ratio.clamp(0.5, 2.0);
+        let clamped_gain = gain_db.clamp(-24.0, 24.0);
+
+        let res = sqlx::query(
+            r#"
+            UPDATE dialogue_segments SET
+                start_ms = ?1,
+                end_ms = ?2,
+                sync_mode = ?3,
+                speed_ratio = ?4,
+                gain_db = ?5,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ?6
+            "#,
+        )
+        .bind(start_ms)
+        .bind(end_ms)
+        .bind(sync_mode)
+        .bind(clamped_speed)
+        .bind(clamped_gain)
+        .bind(segment_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to update segment sync settings: {e}"))?;
+
+        if res.rows_affected() == 0 {
+            return Err(format!("Segment '{segment_id}' not found"));
+        }
+
+        sqlx::query_as::<_, DialogueSegmentRecord>("SELECT * FROM dialogue_segments WHERE id = ?1")
+            .bind(segment_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to reload synced segment: {e}"))
+    }
+
+    pub async fn list_subtitle_styles(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<SubtitleStyleRecord>, String> {
+        match project_id {
+            Some(pid) => sqlx::query_as::<_, SubtitleStyleRecord>(
+                "SELECT * FROM subtitle_styles WHERE project_id IS NULL OR project_id = ?1 ORDER BY is_default DESC, name ASC",
+            )
+            .bind(pid)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to list subtitle styles: {e}")),
+            None => sqlx::query_as::<_, SubtitleStyleRecord>(
+                "SELECT * FROM subtitle_styles WHERE project_id IS NULL ORDER BY is_default DESC, name ASC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to list default subtitle styles: {e}")),
+        }
+    }
+
+    pub async fn upsert_subtitle_style(
+        &self,
+        style: &SubtitleStyleRecord,
+    ) -> Result<SubtitleStyleRecord, String> {
+        sqlx::query(
+            r#"
+            INSERT INTO subtitle_styles (
+                id, project_id, name, font_family, font_size, font_weight,
+                text_color, outline_color, outline_width, shadow_color, shadow_depth,
+                bg_opacity, alignment, margin_v, is_default
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            ON CONFLICT(id) DO UPDATE SET
+                project_id = excluded.project_id,
+                name = excluded.name,
+                font_family = excluded.font_family,
+                font_size = excluded.font_size,
+                font_weight = excluded.font_weight,
+                text_color = excluded.text_color,
+                outline_color = excluded.outline_color,
+                outline_width = excluded.outline_width,
+                shadow_color = excluded.shadow_color,
+                shadow_depth = excluded.shadow_depth,
+                bg_opacity = excluded.bg_opacity,
+                alignment = excluded.alignment,
+                margin_v = excluded.margin_v,
+                is_default = excluded.is_default
+            "#,
+        )
+        .bind(&style.id)
+        .bind(&style.project_id)
+        .bind(&style.name)
+        .bind(&style.font_family)
+        .bind(style.font_size)
+        .bind(style.font_weight)
+        .bind(&style.text_color)
+        .bind(&style.outline_color)
+        .bind(style.outline_width)
+        .bind(&style.shadow_color)
+        .bind(style.shadow_depth)
+        .bind(style.bg_opacity)
+        .bind(style.alignment)
+        .bind(style.margin_v)
+        .bind(style.is_default)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to save subtitle style: {e}"))?;
+
+        sqlx::query_as::<_, SubtitleStyleRecord>("SELECT * FROM subtitle_styles WHERE id = ?1")
+            .bind(&style.id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to reload subtitle style: {e}"))
+    }
+
+    pub async fn list_subtitles(&self, project_id: &str) -> Result<Vec<SubtitleRecord>, String> {
+        sqlx::query_as::<_, SubtitleRecord>(
+            "SELECT * FROM subtitles WHERE project_id = ?1 ORDER BY start_ms ASC, id ASC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to list subtitles: {e}"))
+    }
+
+    pub async fn replace_subtitles(
+        &self,
+        project_id: &str,
+        items: &[SubtitleRecord],
+    ) -> Result<(), String> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| format!("Failed to begin subtitles transaction: {e}"))?;
+
+        sqlx::query("DELETE FROM subtitles WHERE project_id = ?1")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to clear old subtitles: {e}"))?;
+
+        for item in items {
+            sqlx::query(
+                r#"
+                INSERT INTO subtitles (
+                    id, project_id, segment_id, start_ms, end_ms, text, style_id, position_override_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+            )
+            .bind(&item.id)
+            .bind(&item.project_id)
+            .bind(&item.segment_id)
+            .bind(item.start_ms)
+            .bind(item.end_ms)
+            .bind(&item.text)
+            .bind(&item.style_id)
+            .bind(&item.position_override_json)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to insert subtitle cue: {e}"))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit subtitles: {e}"))?;
+        Ok(())
+    }
+
+    pub async fn upsert_subtitle(&self, item: &SubtitleRecord) -> Result<SubtitleRecord, String> {
+        if item.start_ms < 0 || item.end_ms <= item.start_ms {
+            return Err("Invalid subtitle cue timing: require 0 <= start_ms < end_ms".to_string());
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO subtitles (
+                id, project_id, segment_id, start_ms, end_ms, text, style_id, position_override_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(id) DO UPDATE SET
+                start_ms = excluded.start_ms,
+                end_ms = excluded.end_ms,
+                text = excluded.text,
+                style_id = excluded.style_id,
+                position_override_json = excluded.position_override_json
+            "#,
+        )
+        .bind(&item.id)
+        .bind(&item.project_id)
+        .bind(&item.segment_id)
+        .bind(item.start_ms)
+        .bind(item.end_ms)
+        .bind(&item.text)
+        .bind(&item.style_id)
+        .bind(&item.position_override_json)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to save subtitle cue: {e}"))?;
+
+        sqlx::query_as::<_, SubtitleRecord>("SELECT * FROM subtitles WHERE id = ?1")
+            .bind(&item.id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to reload subtitle cue: {e}"))
+    }
+
+    pub async fn delete_subtitle(&self, id: &str) -> Result<(), String> {
+        sqlx::query("DELETE FROM subtitles WHERE id = ?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to delete subtitle cue: {e}"))?;
+        Ok(())
     }
 }
