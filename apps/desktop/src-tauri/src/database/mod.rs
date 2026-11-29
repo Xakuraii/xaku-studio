@@ -163,6 +163,20 @@ pub struct SubtitleRecord {
     pub position_override_json: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ExportRecord {
+    pub id: String,
+    pub project_id: String,
+    pub output_path: String,
+    pub format: String,
+    pub config_json: String,
+    pub qa_report_json: String,
+    pub status: String,
+    pub file_size_bytes: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub created_at: String,
+}
+
 #[derive(Clone)]
 pub struct AppDatabase {
     pool: SqlitePool,
@@ -1742,6 +1756,106 @@ impl AppDatabase {
             .execute(&self.pool)
             .await
             .map_err(|e| format!("Failed to delete subtitle cue: {e}"))?;
+        Ok(())
+    }
+
+    pub async fn insert_export(&self, rec: &ExportRecord) -> Result<(), String> {
+        sqlx::query(
+            r#"
+            INSERT INTO exports (
+                id, project_id, output_path, format, config_json,
+                qa_report_json, status, file_size_bytes, duration_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "#,
+        )
+        .bind(&rec.id)
+        .bind(&rec.project_id)
+        .bind(&rec.output_path)
+        .bind(&rec.format)
+        .bind(&rec.config_json)
+        .bind(&rec.qa_report_json)
+        .bind(&rec.status)
+        .bind(rec.file_size_bytes)
+        .bind(rec.duration_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to insert export record: {e}"))?;
+        Ok(())
+    }
+
+    pub async fn update_export_status(&self, id: &str, status: &str) -> Result<(), String> {
+        let res = sqlx::query("UPDATE exports SET status = ?1 WHERE id = ?2")
+            .bind(status)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to update export status: {e}"))?;
+        if res.rows_affected() == 0 {
+            return Err(format!("Export '{id}' not found"));
+        }
+        Ok(())
+    }
+
+    pub async fn update_export_result(
+        &self,
+        id: &str,
+        status: &str,
+        qa_report_json: &str,
+        file_size_bytes: Option<i64>,
+        duration_ms: Option<i64>,
+    ) -> Result<ExportRecord, String> {
+        let res = sqlx::query(
+            r#"
+            UPDATE exports SET
+                status = ?1,
+                qa_report_json = ?2,
+                file_size_bytes = ?3,
+                duration_ms = ?4
+            WHERE id = ?5
+            "#,
+        )
+        .bind(status)
+        .bind(qa_report_json)
+        .bind(file_size_bytes)
+        .bind(duration_ms)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to update export result: {e}"))?;
+        if res.rows_affected() == 0 {
+            return Err(format!("Export '{id}' not found"));
+        }
+        sqlx::query_as::<_, ExportRecord>("SELECT * FROM exports WHERE id = ?1")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to reload export record: {e}"))
+    }
+
+    pub async fn list_exports(&self, project_id: &str) -> Result<Vec<ExportRecord>, String> {
+        sqlx::query_as::<_, ExportRecord>(
+            "SELECT * FROM exports WHERE project_id = ?1 ORDER BY created_at DESC, rowid DESC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to list exports: {e}"))
+    }
+
+    pub async fn get_export(&self, id: &str) -> Result<Option<ExportRecord>, String> {
+        sqlx::query_as::<_, ExportRecord>("SELECT * FROM exports WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to load export: {e}"))
+    }
+
+    pub async fn delete_export(&self, id: &str) -> Result<(), String> {
+        sqlx::query("DELETE FROM exports WHERE id = ?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to delete export: {e}"))?;
         Ok(())
     }
 }

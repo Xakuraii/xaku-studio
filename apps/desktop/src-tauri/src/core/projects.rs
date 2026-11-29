@@ -103,7 +103,7 @@ async fn compute_sha256(path: &Path) -> Result<String, String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn non_destructive_target_path(dir: &Path, file_name: &str) -> PathBuf {
+pub fn non_destructive_target_path(dir: &Path, file_name: &str) -> PathBuf {
     let candidate = dir.join(file_name);
     if !candidate.exists() {
         return candidate;

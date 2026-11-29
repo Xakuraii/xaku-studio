@@ -32,6 +32,45 @@ impl Default for AudioMixConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoExportConfig {
+    pub encoder: String,
+    pub quality_preset: String,
+    pub subtitle_mode: String,
+    pub audio_source: String,
+    pub audio_bitrate_kbps: u32,
+    pub style_id: Option<String>,
+    pub mask_bottom_subtitle_bar: bool,
+    pub mask_height_pct: f64,
+    pub output_filename: Option<String>,
+}
+
+impl Default for VideoExportConfig {
+    fn default() -> Self {
+        Self {
+            encoder: "auto".to_string(),
+            quality_preset: "balanced".to_string(),
+            subtitle_mode: "burn_in".to_string(),
+            audio_source: "dubbed_mix".to_string(),
+            audio_bitrate_kbps: 192,
+            style_id: None,
+            mask_bottom_subtitle_bar: false,
+            mask_height_pct: 0.14,
+            output_filename: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioQaMetrics {
+    pub mean_volume_db: Option<f64>,
+    pub max_volume_db: Option<f64>,
+    pub silence_segments: usize,
+    pub total_silence_ms: i64,
+    pub is_clipping: bool,
+    pub is_effectively_silent: bool,
+}
+
 async fn run_command_capture(bin: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args)
@@ -327,12 +366,15 @@ pub async fn render_dialogue_bus_wav(
             .map_err(|e| format!("Failed to create dialogue bus dir: {e}"))?;
     }
 
-    let max_clip_end = clips
-        .iter()
-        .map(|c| c.start_ms.max(0) + 10_000)
-        .max()
-        .unwrap_or(5_000);
-    let dur_ms = total_duration_ms.max(max_clip_end).max(1_000);
+    let dur_ms = if total_duration_ms > 0 {
+        total_duration_ms.max(1_000)
+    } else {
+        clips
+            .iter()
+            .map(|c| c.start_ms.max(0) + 3_000)
+            .max()
+            .unwrap_or(5_000)
+    };
     let dur_sec = format!("{:.3}", dur_ms as f64 / 1000.0);
 
     // Build an initial silent base track for exact timeline duration.
@@ -516,4 +558,302 @@ pub async fn mix_dubbed_audio_track(
     ]);
 
     run_ffmpeg_args(&args, "dubbed audio mix").await
+}
+
+/// Escape a filesystem path for use inside FFmpeg filter arguments (such as `ass='...'`).
+pub fn escape_ffmpeg_filter_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
+}
+
+fn build_video_export_args(
+    source_video: &Path,
+    audio_wav: Option<&Path>,
+    burn_in_ass: Option<&Path>,
+    soft_srt: Option<&Path>,
+    output_mp4: &Path,
+    config: &VideoExportConfig,
+    encoder: &str,
+) -> Vec<String> {
+    let mut args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-i".to_string(),
+        source_video.to_string_lossy().into_owned(),
+    ];
+
+    let mut next_input = 1usize;
+    let audio_idx = audio_wav.map(|p| {
+        args.push("-i".to_string());
+        args.push(p.to_string_lossy().into_owned());
+        let i = next_input;
+        next_input += 1;
+        i
+    });
+    let srt_idx = soft_srt.map(|p| {
+        args.push("-i".to_string());
+        args.push(p.to_string_lossy().into_owned());
+        let i = next_input;
+        i
+    });
+
+    if config.mask_bottom_subtitle_bar {
+        let pct = config.mask_height_pct.clamp(0.05, 0.35);
+        let ass_chain = burn_in_ass
+            .map(|p| format!(",ass='{}'", escape_ffmpeg_filter_path(p)))
+            .unwrap_or_default();
+        let fc = format!(
+            "[0:v]split=2[base][blur_src];[blur_src]crop=iw:max(16\\,trunc(ih*{pct:.3}/2)*2):0:ih-max(16\\,trunc(ih*{pct:.3}/2)*2),boxblur=4:2[blurred];[base][blurred]overlay=0:H-h{ass_chain}[vout]"
+        );
+        args.extend([
+            "-filter_complex".to_string(),
+            fc,
+            "-map".to_string(),
+            "[vout]".to_string(),
+        ]);
+    } else {
+        args.extend(["-map".to_string(), "0:v:0".to_string()]);
+        if let Some(ass_path) = burn_in_ass {
+            args.extend([
+                "-vf".to_string(),
+                format!("ass='{}'", escape_ffmpeg_filter_path(ass_path)),
+            ]);
+        }
+    }
+
+    if let Some(a_idx) = audio_idx {
+        args.extend(["-map".to_string(), format!("{a_idx}:a:0")]);
+    } else {
+        args.extend(["-map".to_string(), "0:a:0?".to_string()]);
+    }
+
+    if let Some(s_idx) = srt_idx {
+        args.extend([
+            "-map".to_string(),
+            format!("{s_idx}:0"),
+            "-c:s".to_string(),
+            "mov_text".to_string(),
+            "-metadata:s:s:0".to_string(),
+            "language=khm".to_string(),
+            "-metadata:s:s:0".to_string(),
+            "title=Khmer".to_string(),
+        ]);
+    }
+
+    let (preset, cq_or_crf) = match config.quality_preset.as_str() {
+        "fast" => (if encoder == "h264_nvenc" { "fast" } else { "veryfast" }, if encoder == "h264_nvenc" { "26" } else { "23" }),
+        "high" => ("slow", "18"),
+        _ => ("medium", if encoder == "h264_nvenc" { "21" } else { "20" }),
+    };
+
+    if encoder == "h264_nvenc" {
+        args.extend([
+            "-c:v".to_string(),
+            "h264_nvenc".to_string(),
+            "-preset".to_string(),
+            preset.to_string(),
+            "-rc".to_string(),
+            "vbr".to_string(),
+            "-cq".to_string(),
+            cq_or_crf.to_string(),
+            "-b:v".to_string(),
+            "0".to_string(),
+        ]);
+    } else {
+        args.extend([
+            "-c:v".to_string(),
+            "libx264".to_string(),
+            "-preset".to_string(),
+            preset.to_string(),
+            "-crf".to_string(),
+            cq_or_crf.to_string(),
+        ]);
+    }
+
+    let kbps = config.audio_bitrate_kbps.clamp(96, 320);
+    args.extend([
+        "-pix_fmt".to_string(),
+        "yuv420p".to_string(),
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        format!("{kbps}k"),
+        "-ar".to_string(),
+        "48000".to_string(),
+        "-ac".to_string(),
+        "2".to_string(),
+    ]);
+    if audio_idx.is_some() {
+        args.push("-shortest".to_string());
+    }
+    args.extend([
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output_mp4.to_string_lossy().into_owned(),
+    ]);
+
+    args
+}
+
+/// Render final localized MP4 with burned-in ASS, optional soft subtitle track, and dubbed audio.
+pub async fn render_localized_mp4(
+    source_video: &Path,
+    audio_wav: Option<&Path>,
+    burn_in_ass: Option<&Path>,
+    soft_srt: Option<&Path>,
+    output_mp4: &Path,
+    config: &VideoExportConfig,
+) -> Result<String, String> {
+    if !source_video.is_file() {
+        return Err(format!(
+            "Source video file does not exist: {}",
+            source_video.display()
+        ));
+    }
+    if let Some(parent) = output_mp4.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create export directory: {e}"))?;
+    }
+
+    let req = config.encoder.trim().to_ascii_lowercase();
+    if req == "h264_nvenc" {
+        let args = build_video_export_args(
+            source_video,
+            audio_wav,
+            burn_in_ass,
+            soft_srt,
+            output_mp4,
+            config,
+            "h264_nvenc",
+        );
+        run_ffmpeg_args(&args, "MP4 export (h264_nvenc)").await?;
+        return Ok("h264_nvenc".to_string());
+    }
+
+    if req == "libx264" {
+        let args = build_video_export_args(
+            source_video,
+            audio_wav,
+            burn_in_ass,
+            soft_srt,
+            output_mp4,
+            config,
+            "libx264",
+        );
+        run_ffmpeg_args(&args, "MP4 export (libx264)").await?;
+        return Ok("libx264".to_string());
+    }
+
+    // "auto": try NVENC if reported available, fall back to libx264 cleanly if NVENC rejects input.
+    let engine = probe_media_engine().await;
+    if engine.has_nvenc {
+        let nvenc_args = build_video_export_args(
+            source_video,
+            audio_wav,
+            burn_in_ass,
+            soft_srt,
+            output_mp4,
+            config,
+            "h264_nvenc",
+        );
+        if run_ffmpeg_args(&nvenc_args, "MP4 export (auto h264_nvenc)").await.is_ok() {
+            return Ok("h264_nvenc".to_string());
+        }
+    }
+
+    let x264_args = build_video_export_args(
+        source_video,
+        audio_wav,
+        burn_in_ass,
+        soft_srt,
+        output_mp4,
+        config,
+        "libx264",
+    );
+    run_ffmpeg_args(&x264_args, "MP4 export (libx264)").await?;
+    Ok("libx264".to_string())
+}
+
+fn extract_labeled_db(line: &str, label: &str) -> Option<f64> {
+    let idx = line.find(label)?;
+    let rest = line[idx + label.len()..].trim();
+    let token = rest.split_whitespace().next()?;
+    token.parse::<f64>().ok()
+}
+
+/// Probe rendered media audio levels (`volumedetect`) and long silence segments (`silencedetect`).
+pub async fn probe_audio_qa(media_path: &Path) -> Result<AudioQaMetrics, String> {
+    if !media_path.is_file() {
+        return Err(format!(
+            "Exported media missing for QA: {}",
+            media_path.display()
+        ));
+    }
+
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.arg("-hide_banner")
+        .arg("-i")
+        .arg(media_path)
+        .arg("-vn")
+        .arg("-af")
+        .arg("volumedetect,silencedetect=noise=-50dB:d=1.0")
+        .arg("-f")
+        .arg("null")
+        .arg("-")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run ffmpeg audio QA: {e}"))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg audio QA failed ({}): {}",
+            out.status,
+            stderr.trim()
+        ));
+    }
+
+    let mut mean_volume_db = None;
+    let mut max_volume_db = None;
+    let mut silence_segments = 0usize;
+    let mut total_silence_sec = 0.0_f64;
+
+    for line in stderr.lines() {
+        if let Some(v) = extract_labeled_db(line, "mean_volume:") {
+            mean_volume_db = Some(v);
+        }
+        if let Some(v) = extract_labeled_db(line, "max_volume:") {
+            max_volume_db = Some(v);
+        }
+        if let Some(v) = extract_labeled_db(line, "silence_duration:") {
+            silence_segments += 1;
+            total_silence_sec += v.max(0.0);
+        }
+    }
+
+    let is_clipping = max_volume_db.is_some_and(|v| v >= -0.2);
+    let is_effectively_silent = max_volume_db.is_none_or(|v| v <= -55.0);
+
+    Ok(AudioQaMetrics {
+        mean_volume_db,
+        max_volume_db,
+        silence_segments,
+        total_silence_ms: (total_silence_sec * 1000.0).round() as i64,
+        is_clipping,
+        is_effectively_silent,
+    })
 }

@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use core::export::ExportService;
 use core::localization::LocalizationService;
 use core::projects::ProjectManager;
 use core::studio::StudioService;
@@ -161,7 +162,14 @@ pub fn run() {
             );
 
             let project_manager = Arc::new(ProjectManager::new(db.clone(), preview_server.clone()));
-            let studio_svc = Arc::new(StudioService::new(db.clone(), preview_server));
+            let studio_svc = Arc::new(StudioService::new(db.clone(), preview_server.clone()));
+            let export_svc = ExportService::new(
+                db.clone(),
+                Arc::clone(&task_scheduler),
+                Arc::clone(&studio_svc),
+                preview_server,
+            );
+            tauri::async_runtime::block_on(export_svc.register_handlers());
             let pm_init = Arc::clone(&project_manager);
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = pm_init.register_existing_assets().await {
@@ -175,6 +183,7 @@ pub fn run() {
             app.manage(transcription_svc);
             app.manage(localization_svc);
             app.manage(studio_svc);
+            app.manage(export_svc);
 
             tauri::async_runtime::spawn(async move {
                 info!("Starting persistent Python AI worker");
@@ -244,6 +253,10 @@ pub fn run() {
             commands::studio::upsert_subtitle_cue,
             commands::studio::delete_subtitle_cue,
             commands::studio::export_subtitles,
+            commands::export::start_video_export,
+            commands::export::list_project_exports,
+            commands::export::revalidate_export,
+            commands::export::delete_export_record,
         ])
         .build(tauri::generate_context!())
         .expect("error while building XakuStudio Tauri application")
