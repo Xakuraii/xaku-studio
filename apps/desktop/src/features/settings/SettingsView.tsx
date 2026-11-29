@@ -1,3 +1,4 @@
+import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/appStore";
@@ -8,18 +9,16 @@ export function SettingsView() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Application appearance and runtime preferences.
-        </p>
-      </div>
+      <PageHeader
+        title="Settings"
+        description="Application appearance and runtime preferences."
+      />
 
       <Card>
         <CardHeader>
           <CardTitle>Appearance</CardTitle>
         </CardHeader>
-        <CardContent className="flex items-center justify-between">
+        <CardContent className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="text-sm font-medium">Color Theme</div>
             <div className="text-xs text-muted-foreground">

@@ -19,6 +19,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   buildProjectAudioMix,
   getAudioMixState,
@@ -477,54 +478,50 @@ export function ManualStudioView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Manual Studio & Timeline
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Align dialogue timing, duck original audio, preview waveforms, and
-            regenerate individual lines.
-          </p>
-        </div>
+      <PageHeader
+        title="Manual Studio & Timeline"
+        description="Align dialogue timing, separate clean BGM stems, duck original audio, preview waveforms, and regenerate individual lines."
+        actions={
+          <>
+            <select
+              aria-label="Active Project"
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+              value={activeProjectId ?? ""}
+              onChange={(e) => setActiveProjectId(e.target.value || null)}
+            >
+              {projectsQuery.data?.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.source_lang} → {p.target_lang})
+                </option>
+              ))}
+              {(!projectsQuery.data || projectsQuery.data.length === 0) && (
+                <option value="">No project selected</option>
+              )}
+            </select>
 
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="Active Project"
-            className="rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-foreground"
-            value={activeProjectId ?? ""}
-            onChange={(e) => setActiveProjectId(e.target.value || null)}
-          >
-            {projectsQuery.data?.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.source_lang} → {p.target_lang})
-              </option>
-            ))}
-            {(!projectsQuery.data || projectsQuery.data.length === 0) && (
-              <option value="">No project selected</option>
-            )}
-          </select>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => separateMutation.mutate()}
+              disabled={!inTauri || !activeProjectId || separateMutation.isPending}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              {separateMutation.isPending
+                ? "Queuing..."
+                : "Separate Vocals & BGM"}
+            </Button>
 
-          <Button
-            variant="secondary"
-            onClick={() => separateMutation.mutate()}
-            disabled={!inTauri || !activeProjectId || separateMutation.isPending}
-          >
-            <Layers className="h-4 w-4" />
-            {separateMutation.isPending
-              ? "Queuing..."
-              : "Separate Vocals & BGM"}
-          </Button>
-
-          <Button
-            onClick={() => buildMixMutation.mutate()}
-            disabled={!inTauri || !activeProjectId || buildMixMutation.isPending}
-          >
-            <AudioWaveform className="h-4 w-4" />
-            {buildMixMutation.isPending ? "Mixing Audio..." : "Build Audio Mix"}
-          </Button>
-        </div>
-      </div>
+            <Button
+              size="sm"
+              onClick={() => buildMixMutation.mutate()}
+              disabled={!inTauri || !activeProjectId || buildMixMutation.isPending}
+            >
+              <AudioWaveform className="h-3.5 w-3.5" />
+              {buildMixMutation.isPending ? "Mixing Audio..." : "Build Audio Mix"}
+            </Button>
+          </>
+        }
+      />
 
       {feedback && (
         <div className="rounded-md border border-border bg-surface-elevated px-3 py-2 text-xs text-foreground">
@@ -534,7 +531,7 @@ export function ManualStudioView() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
             <CardTitle className="flex items-center gap-2 text-base">
               <Play className="h-4 w-4 text-primary" />
               Synchronized Preview
@@ -602,7 +599,7 @@ export function ManualStudioView() {
                   }}
                 />
               ) : (
-                <div className="flex aspect-video items-center justify-center text-xs text-muted-foreground">
+                <div className="flex aspect-video items-center justify-center px-4 text-center text-xs text-muted-foreground">
                   Import a source video in Projects to preview synchronized dubbing.
                 </div>
               )}
@@ -647,7 +644,7 @@ export function ManualStudioView() {
             />
             <audio ref={lineAudioRef} className="hidden" />
 
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Button
                   size="sm"
@@ -662,12 +659,12 @@ export function ManualStudioView() {
                   )}
                   {isPlaying ? "Pause" : "Play"}
                 </Button>
-                <span className="font-mono text-xs text-muted-foreground">
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">
                   {formatTimeMs(playheadMs)} / {formatTimeMs(totalDurationMs)}
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <Badge tone={mixQuery.data?.dubbed_mix_url ? "success" : "neutral"}>
                   {mixQuery.data?.dubbed_mix_url ? "Mix Ready" : "Mix Not Built"}
                 </Badge>
@@ -873,7 +870,7 @@ export function ManualStudioView() {
             {/* Track 1b: Separated Clean BGM Waveform */}
             {bgmBars.length > 0 && (
               <div>
-                <div className="mb-1 text-[10px] uppercase tracking-wider text-emerald-400/90">
+                <div className="mb-1 text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                   Separated BGM &amp; SFX Stem Waveform
                 </div>
                 <div className="flex h-10 items-center gap-0.5 rounded bg-background/60 px-1">

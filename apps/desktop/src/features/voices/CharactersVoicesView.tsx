@@ -11,6 +11,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   assignSpeakerVoice,
   getSegmentAudioUrls,
@@ -214,50 +215,44 @@ export function CharactersVoicesView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            Characters & Voices
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Assign distinct Khmer neural voices to characters, audition speaking
-            speed & pitch, and synthesize dialogue per character or line.
-          </p>
-        </div>
+      <PageHeader
+        title="Characters & Voices"
+        description="Assign distinct Khmer neural voices to characters, audition speaking speed & pitch, and synthesize dialogue per character or line."
+        actions={
+          <>
+            <select
+              aria-label="Active project"
+              value={activeProjectId ?? ""}
+              onChange={(e) => setActiveProjectId(e.target.value || null)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+            >
+              {projects.length === 0 ? (
+                <option value="">No projects</option>
+              ) : (
+                projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.source_lang} → {p.target_lang})
+                  </option>
+                ))
+              )}
+            </select>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Active project"
-            value={activeProjectId ?? ""}
-            onChange={(e) => setActiveProjectId(e.target.value || null)}
-            className="rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
-          >
-            {projects.length === 0 ? (
-              <option value="">No projects</option>
-            ) : (
-              projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.source_lang} → {p.target_lang})
-                </option>
-              ))
-            )}
-          </select>
-
-          <Button
-            size="sm"
-            disabled={
-              !inTauri ||
-              !activeProjectId ||
-              segments.length === 0 ||
-              synthAllMutation.isPending
-            }
-            onClick={() => synthAllMutation.mutate()}
-          >
-            <Wand2 className="h-3.5 w-3.5" />
-            Generate All Dialogue
-          </Button>
-        </div>
-      </div>
+            <Button
+              size="sm"
+              disabled={
+                !inTauri ||
+                !activeProjectId ||
+                segments.length === 0 ||
+                synthAllMutation.isPending
+              }
+              onClick={() => synthAllMutation.mutate()}
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              Generate All Dialogue
+            </Button>
+          </>
+        }
+      />
 
       {feedback && (
         <Card className="border-primary/40 bg-primary/5">

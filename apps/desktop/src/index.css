@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 @theme {
+  --font-sans: "Inter", "Noto Sans Khmer", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --color-background: var(--bg);
   --color-foreground: var(--fg);
   --color-surface: var(--surface);
@@ -16,31 +18,43 @@
 }
 
 :root {
-  --bg: #f8fafc;
+  --bg: #f4f6fa;
   --fg: #0f172a;
   --surface: #ffffff;
-  --surface-elevated: #f1f5f9;
-  --border-color: #e2e8f0;
-  --muted: #f1f5f9;
-  --muted-fg: #64748b;
+  --surface-elevated: #f8fafc;
+  --border-color: #dce3ee;
+  --muted: #e9eff7;
+  --muted-fg: #475569;
   --primary: #2563eb;
   --primary-fg: #ffffff;
+  color-scheme: light;
 }
 
 .dark {
   --bg: #0b0f17;
   --fg: #f1f5f9;
   --surface: #111827;
-  --surface-elevated: #1a2234;
-  --border-color: #243045;
-  --muted: #1e293b;
+  --surface-elevated: #172033;
+  --border-color: #233047;
+  --muted: #1a2438;
   --muted-fg: #94a3b8;
   --primary: #3b82f6;
   --primary-fg: #ffffff;
+  color-scheme: dark;
 }
 
 html,
 body,
 #root {
   height: 100%;
+  font-family: var(--font-sans);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-color) transparent;
 }

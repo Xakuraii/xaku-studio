@@ -12,6 +12,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   deleteSubtitleCue,
   exportSubtitles,
@@ -232,44 +233,47 @@ export function SubtitleStudioView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Subtitle Studio
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Customize Khmer typography (`Noto Sans Khmer`), edit cue timing,
-            and export SRT, WebVTT, and ASS files.
-          </p>
-        </div>
+      <PageHeader
+        title="Subtitle Studio"
+        description={
+          <>
+            Customize Khmer typography (
+            <code className="font-mono text-xs text-foreground">
+              Noto Sans Khmer
+            </code>
+            ), edit cue timing, and export SRT, WebVTT, and ASS files.
+          </>
+        }
+        actions={
+          <>
+            <select
+              aria-label="Subtitle Project"
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+              value={activeProjectId ?? ""}
+              onChange={(e) => setActiveProjectId(e.target.value || null)}
+            >
+              {projectsQuery.data?.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+              {(!projectsQuery.data || projectsQuery.data.length === 0) && (
+                <option value="">No project selected</option>
+              )}
+            </select>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Subtitle Project"
-            className="rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-foreground"
-            value={activeProjectId ?? ""}
-            onChange={(e) => setActiveProjectId(e.target.value || null)}
-          >
-            {projectsQuery.data?.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-            {(!projectsQuery.data || projectsQuery.data.length === 0) && (
-              <option value="">No project selected</option>
-            )}
-          </select>
-
-          <Button
-            variant="secondary"
-            onClick={() => syncCuesMutation.mutate()}
-            disabled={!inTauri || !activeProjectId || syncCuesMutation.isPending}
-          >
-            <RefreshCw className="h-4 w-4" />
-            Sync Cues from Dialogue
-          </Button>
-        </div>
-      </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => syncCuesMutation.mutate()}
+              disabled={!inTauri || !activeProjectId || syncCuesMutation.isPending}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Sync Cues from Dialogue
+            </Button>
+          </>
+        }
+      />
 
       {feedback && (
         <div className="rounded-md border border-border bg-surface-elevated px-3 py-2 text-xs text-foreground">

@@ -15,6 +15,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   cancelAssetDownload,
   cancelScheduledTask,
@@ -169,26 +170,20 @@ export function ModelsProvidersView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            Models, Providers & Task Queue
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Hardware-aware concurrency limits, OS-backed API credentials, AI
-            provider status, and download/scheduler queues.
-          </p>
-        </div>
-
-        <Button
-          size="sm"
-          disabled={!inTauri || runDagMutation.isPending}
-          onClick={() => runDagMutation.mutate()}
-        >
-          <Play className="h-3.5 w-3.5" />
-          Run Diagnostic DAG
-        </Button>
-      </div>
+      <PageHeader
+        title="Models, Providers & Task Queue"
+        description="Hardware-aware concurrency limits, OS-backed API credentials, AI provider status, and download/scheduler queues."
+        actions={
+          <Button
+            size="sm"
+            disabled={!inTauri || runDagMutation.isPending}
+            onClick={() => runDagMutation.mutate()}
+          >
+            <Play className="h-3.5 w-3.5" />
+            Run Diagnostic DAG
+          </Button>
+        }
+      />
 
       {feedback && (
         <Card className="border-primary/40 bg-primary/5">

@@ -15,6 +15,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   deleteExportRecord,
   getMediaEngineStatus,
@@ -225,46 +226,47 @@ export function ExportQaView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Video Export &amp; QA
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Render final localized MP4 videos (`libx264` / `h264_nvenc`) with
-            Khmer subtitles and mandatory post-export QA checks.
-          </p>
-        </div>
+      <PageHeader
+        title="Video Export & QA"
+        description={
+          <>
+            Render final localized MP4 videos (
+            <code className="font-mono text-xs text-foreground">libx264</code> /{" "}
+            <code className="font-mono text-xs text-foreground">h264_nvenc</code>
+            ) with Khmer subtitles and mandatory post-export QA checks.
+          </>
+        }
+        actions={
+          <>
+            <select
+              aria-label="Export Project"
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+              value={activeProjectId ?? ""}
+              onChange={(e) => setActiveProjectId(e.target.value || null)}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.source_lang} → {p.target_lang})
+                </option>
+              ))}
+              {projects.length === 0 && (
+                <option value="">No project selected</option>
+              )}
+            </select>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Export Project"
-            className="rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-foreground"
-            value={activeProjectId ?? ""}
-            onChange={(e) => setActiveProjectId(e.target.value || null)}
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.source_lang} → {p.target_lang})
-              </option>
-            ))}
-            {projects.length === 0 && (
-              <option value="">No project selected</option>
-            )}
-          </select>
-
-          <Badge
-            tone={mediaEngineQuery.data?.has_nvenc ? "success" : "neutral"}
-          >
-            {mediaEngineQuery.data?.has_nvenc ? "NVENC Ready" : "NVENC N/A"}
-          </Badge>
-          <Badge
-            tone={mediaEngineQuery.data?.has_libass ? "success" : "warning"}
-          >
-            {mediaEngineQuery.data?.has_libass ? "libass Ready" : "libass Missing"}
-          </Badge>
-        </div>
-      </div>
+            <Badge
+              tone={mediaEngineQuery.data?.has_nvenc ? "success" : "neutral"}
+            >
+              {mediaEngineQuery.data?.has_nvenc ? "NVENC Ready" : "NVENC N/A"}
+            </Badge>
+            <Badge
+              tone={mediaEngineQuery.data?.has_libass ? "success" : "warning"}
+            >
+              {mediaEngineQuery.data?.has_libass ? "libass Ready" : "libass Missing"}
+            </Badge>
+          </>
+        }
+      />
 
       {feedback && (
         <div className="rounded-md border border-border bg-surface-elevated px-3 py-2 text-xs text-foreground">

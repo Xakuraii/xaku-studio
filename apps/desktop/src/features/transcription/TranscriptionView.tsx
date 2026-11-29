@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import { OneClickPipelinePanel } from "@/features/transcription/OneClickPipelinePanel";
 import { TranslationPanel } from "@/features/translation/TranslationPanel";
 import {
@@ -278,60 +279,53 @@ export function TranscriptionView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            Transcription & Speakers
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Transcribe Chinese dialogue with Faster-Whisper + Silero VAD,
-            diarize speakers, review vocal presentation estimates, and edit
-            segments before translation.
-          </p>
-        </div>
+      <PageHeader
+        title="Transcription & Speakers"
+        description="Transcribe Chinese dialogue with Faster-Whisper + Silero VAD, diarize speakers, review vocal presentation estimates, and edit segments before translation."
+        actions={
+          <>
+            <select
+              aria-label="Active project"
+              value={activeProjectId ?? ""}
+              onChange={(e) => setActiveProjectId(e.target.value || null)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+            >
+              {projects.length === 0 ? (
+                <option value="">No projects</option>
+              ) : (
+                projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.source_lang} → {p.target_lang})
+                  </option>
+                ))
+              )}
+            </select>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Active project"
-            value={activeProjectId ?? ""}
-            onChange={(e) => setActiveProjectId(e.target.value || null)}
-            className="rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
-          >
-            {projects.length === 0 ? (
-              <option value="">No projects</option>
-            ) : (
-              projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.source_lang} → {p.target_lang})
-                </option>
-              ))
-            )}
-          </select>
+            <select
+              aria-label="Whisper model size"
+              value={modelSize}
+              onChange={(e) => setModelSize(e.target.value)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+            >
+              <option value="auto">Model: Auto (Preset)</option>
+              <option value="small">Model: small</option>
+              <option value="medium">Model: medium</option>
+              <option value="large-v3-turbo">Model: large-v3-turbo</option>
+            </select>
 
-          <select
-            aria-label="Whisper model size"
-            value={modelSize}
-            onChange={(e) => setModelSize(e.target.value)}
-            className="rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
-          >
-            <option value="auto">Model: Auto (Preset)</option>
-            <option value="small">Model: small</option>
-            <option value="medium">Model: medium</option>
-            <option value="large-v3-turbo">Model: large-v3-turbo</option>
-          </select>
-
-          <Button
-            size="sm"
-            disabled={
-              !inTauri || !activeProjectId || isRunning || startMutation.isPending
-            }
-            onClick={() => startMutation.mutate()}
-          >
-            <Play className="h-3.5 w-3.5" />
-            {isRunning ? "Processing..." : "Transcribe & Detect Speakers"}
-          </Button>
-        </div>
-      </div>
+            <Button
+              size="sm"
+              disabled={
+                !inTauri || !activeProjectId || isRunning || startMutation.isPending
+              }
+              onClick={() => startMutation.mutate()}
+            >
+              <Play className="h-3.5 w-3.5" />
+              {isRunning ? "Processing..." : "Transcribe & Detect Speakers"}
+            </Button>
+          </>
+        }
+      />
 
       {!inTauri && (
         <Card className="border-amber-500/40 bg-amber-500/5">
