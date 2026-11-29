@@ -156,3 +156,12 @@ pub async fn export_subtitles(
         .export_subtitles(&project_id, &format, style_id)
         .await
 }
+
+#[tauri::command]
+pub async fn separate_project_audio(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+    device: Option<String>,
+) -> Result<Vec<crate::database::TaskRecord>, String> {
+    service.separate_project_audio(&project_id, device).await
+}

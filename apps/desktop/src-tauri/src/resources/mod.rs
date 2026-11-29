@@ -198,5 +198,20 @@ pub fn list_provider_catalog() -> Vec<ProviderCatalogEntry> {
             available: false,
             notes: "Offline single-voice Khmer fallback (review CC-BY-NC 4.0 before commercial distribution).".to_string(),
         },
+        ProviderCatalogEntry {
+            provider_id: "hdemucs-separation".to_string(),
+            name: "Hybrid Demucs Audio Separation".to_string(),
+            version: "Phase 10".to_string(),
+            capability: "audio_separation".to_string(),
+            supported_languages: vec!["multilingual".into()],
+            required_hardware: "GPU (4 GB VRAM chunked) or CPU".to_string(),
+            is_local: true,
+            requires_credential: false,
+            credential_key: None,
+            credential_configured: true,
+            license: "BSD-2-Clause / MIT (torchaudio HDemucs)".to_string(),
+            available: false,
+            notes: "Separates dialogue vocals from BGM & SFX using torchaudio HDEMUCS_HIGH_MUSDB_PLUS.".to_string(),
+        },
     ]
 }

@@ -11,6 +11,10 @@ pub struct PlacedDialogueClip {
     pub start_ms: i64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioMixConfig {
     pub original_mode: String,
@@ -18,6 +22,8 @@ pub struct AudioMixConfig {
     pub duck_level_db: f64,
     pub dialogue_gain_db: f64,
     pub normalize_loudness: bool,
+    #[serde(default = "default_true")]
+    pub use_separated_bgm: bool,
 }
 
 impl Default for AudioMixConfig {
@@ -28,6 +34,7 @@ impl Default for AudioMixConfig {
             duck_level_db: -14.0,
             dialogue_gain_db: 1.0,
             normalize_loudness: true,
+            use_separated_bgm: true,
         }
     }
 }

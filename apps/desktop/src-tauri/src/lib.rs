@@ -163,7 +163,12 @@ pub fn run() {
             );
 
             let project_manager = Arc::new(ProjectManager::new(db.clone(), preview_server.clone()));
-            let studio_svc = Arc::new(StudioService::new(db.clone(), preview_server.clone()));
+            let studio_svc = StudioService::with_scheduler(
+                db.clone(),
+                Arc::clone(&task_scheduler),
+                preview_server.clone(),
+            );
+            tauri::async_runtime::block_on(studio_svc.register_handlers());
             let export_svc = ExportService::new(
                 db.clone(),
                 Arc::clone(&task_scheduler),
@@ -257,6 +262,7 @@ pub fn run() {
             commands::studio::sync_segment_preview,
             commands::studio::get_audio_mix_state,
             commands::studio::build_project_audio_mix,
+            commands::studio::separate_project_audio,
             commands::studio::list_subtitle_styles,
             commands::studio::upsert_subtitle_style,
             commands::studio::list_subtitles,

@@ -26,6 +26,8 @@ pub struct AutoDubConfig {
     pub audio_mix: AudioMixConfig,
     pub auto_export: bool,
     pub export_config: VideoExportConfig,
+    #[serde(default)]
+    pub separate_audio: bool,
 }
 
 impl Default for AutoDubConfig {
@@ -38,6 +40,7 @@ impl Default for AutoDubConfig {
             audio_mix: AudioMixConfig::default(),
             auto_export: true,
             export_config: VideoExportConfig::default(),
+            separate_audio: false,
         }
     }
 }
@@ -301,16 +304,61 @@ impl PipelineService {
             max_retries: 1,
         });
 
+        let mut mix_deps = vec![tts_id];
+        let mut effective_audio_mix = config.audio_mix.clone();
+        if config.separate_audio {
+            let sep_source = assets
+                .iter()
+                .find(|a| a.role == "extracted_audio_mix")
+                .unwrap_or(ai_audio);
+            let audio_dir = Path::new(&project.root_path).join("generated/audio");
+            tokio::fs::create_dir_all(&audio_dir)
+                .await
+                .map_err(|e| format!("Failed to create generated/audio dir: {e}"))?;
+            let bgm_path = audio_dir.join("bgm_48k.wav");
+            let vocals_path = audio_dir.join("vocals_48k.wav");
+            let sep_id = Uuid::new_v4().to_string();
+            let persist_stems_id = Uuid::new_v4().to_string();
+            nodes.push(NewTaskSpec {
+                id: sep_id.clone(),
+                task_type: "audio.separate".to_string(),
+                resource_class: ResourceClass::GpuHeavy,
+                input_json: json!({
+                    "audio_path": sep_source.file_path,
+                    "bgm_output_path": bgm_path.to_string_lossy(),
+                    "vocals_output_path": vocals_path.to_string_lossy(),
+                    "device": "auto",
+                    "unload_after": true,
+                }),
+                depends_on: vec![],
+                max_retries: 1,
+            });
+            nodes.push(NewTaskSpec {
+                id: persist_stems_id.clone(),
+                task_type: "audio.persist_stems".to_string(),
+                resource_class: ResourceClass::CpuLight,
+                input_json: json!({
+                    "project_id": project.id,
+                    "bgm_path": bgm_path.to_string_lossy(),
+                    "vocals_path": vocals_path.to_string_lossy(),
+                }),
+                depends_on: vec![sep_id],
+                max_retries: 0,
+            });
+            mix_deps.push(persist_stems_id);
+            effective_audio_mix.use_separated_bgm = true;
+        }
+
         nodes.push(NewTaskSpec {
             id: mix_sub_id.clone(),
             task_type: "pipeline.mix_and_subtitles".to_string(),
             resource_class: ResourceClass::MediaRender,
             input_json: json!({
                 "project_id": project.id,
-                "audio_mix": config.audio_mix,
+                "audio_mix": effective_audio_mix,
                 "style_id": config.export_config.style_id,
             }),
-            depends_on: vec![tts_id],
+            depends_on: mix_deps,
             max_retries: 0,
         });
 

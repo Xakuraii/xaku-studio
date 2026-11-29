@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -8,7 +9,7 @@ use uuid::Uuid;
 use crate::core::projects::sanitize_folder_name;
 use crate::core::subtitles::{generate_ass, generate_srt, generate_vtt};
 use crate::database::{
-    AppDatabase, DialogueSegmentRecord, MediaAssetRecord, SubtitleRecord,
+    AppDatabase, DialogueSegmentRecord, MediaAssetRecord, SubtitleRecord, TaskRecord,
 };
 use crate::media::ffmpeg::{
     compute_wav_waveform_peaks, mix_dubbed_audio_track, prepare_synced_segment_wav,
@@ -16,6 +17,7 @@ use crate::media::ffmpeg::{
 };
 use crate::media::ffprobe::inspect_media;
 use crate::media::preview_server::MediaPreviewServer;
+use crate::scheduler::{NativeTaskHandler, NewTaskSpec, ResourceClass, TaskScheduler};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncedSegmentAudioResult {
@@ -36,17 +38,22 @@ pub struct AudioMixResult {
     pub synced_segment_urls: HashMap<String, String>,
     pub config: AudioMixConfig,
     pub has_rubberband: bool,
+    pub used_bgm_stem: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioMixState {
     pub dialogue_bus_url: Option<String>,
     pub dubbed_mix_url: Option<String>,
+    pub bgm_stem_url: Option<String>,
+    pub vocals_stem_url: Option<String>,
     pub dubbed_waveform_peaks: Option<Vec<f32>>,
+    pub bgm_waveform_peaks: Option<Vec<f32>>,
     pub synced_segment_urls: HashMap<String, String>,
     pub subtitle_vtt_url: Option<String>,
     pub config: AudioMixConfig,
     pub has_rubberband: bool,
+    pub has_separated_stems: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,11 +83,114 @@ pub fn compute_effective_tempo(seg: &DialogueSegmentRecord) -> f64 {
 pub struct StudioService {
     db: AppDatabase,
     preview_server: MediaPreviewServer,
+    scheduler: Option<Arc<TaskScheduler>>,
 }
 
 impl StudioService {
     pub fn new(db: AppDatabase, preview_server: MediaPreviewServer) -> Self {
-        Self { db, preview_server }
+        Self {
+            db,
+            preview_server,
+            scheduler: None,
+        }
+    }
+
+    pub fn with_scheduler(
+        db: AppDatabase,
+        scheduler: Arc<TaskScheduler>,
+        preview_server: MediaPreviewServer,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            preview_server,
+            scheduler: Some(scheduler),
+        })
+    }
+
+    pub async fn register_handlers(self: &Arc<Self>) {
+        let Some(ref scheduler) = self.scheduler else {
+            return;
+        };
+        let db = self.db.clone();
+        let preview = self.preview_server.clone();
+        let handler: NativeTaskHandler = Arc::new(move |task| {
+            let d = db.clone();
+            let p = preview.clone();
+            Box::pin(async move { handle_persist_stems(&d, &p, &task).await })
+        });
+        scheduler
+            .register_native_handler("audio.persist_stems", handler)
+            .await;
+    }
+
+    pub async fn separate_project_audio(
+        &self,
+        project_id: &str,
+        device: Option<String>,
+    ) -> Result<Vec<TaskRecord>, String> {
+        let scheduler = self
+            .scheduler
+            .as_ref()
+            .ok_or_else(|| "TaskScheduler not configured on StudioService".to_string())?;
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+        if self.db.has_active_project_tasks(project_id).await? {
+            return Err("A pipeline or separation task is already running for this project".to_string());
+        }
+
+        let assets = self.db.list_media_assets(project_id).await?;
+        let source_audio = assets
+            .iter()
+            .find(|a| a.role == "extracted_audio_mix")
+            .or_else(|| assets.iter().find(|a| a.role == "extracted_audio_ai"))
+            .ok_or_else(|| "Import media with an audio stream before separating stems".to_string())?;
+
+        let audio_dir = Path::new(&project.root_path).join("generated/audio");
+        tokio::fs::create_dir_all(&audio_dir)
+            .await
+            .map_err(|e| format!("Failed to create generated/audio dir: {e}"))?;
+        let bgm_path = audio_dir.join("bgm_48k.wav");
+        let vocals_path = audio_dir.join("vocals_48k.wav");
+
+        let run_id = Uuid::new_v4().to_string();
+        let sep_id = Uuid::new_v4().to_string();
+        let persist_id = Uuid::new_v4().to_string();
+
+        let nodes = vec![
+            NewTaskSpec {
+                id: sep_id.clone(),
+                task_type: "audio.separate".to_string(),
+                resource_class: ResourceClass::GpuHeavy,
+                input_json: json!({
+                    "audio_path": source_audio.file_path,
+                    "bgm_output_path": bgm_path.to_string_lossy(),
+                    "vocals_output_path": vocals_path.to_string_lossy(),
+                    "device": device.unwrap_or_else(|| "auto".to_string()),
+                    "unload_after": true,
+                }),
+                depends_on: vec![],
+                max_retries: 0,
+            },
+            NewTaskSpec {
+                id: persist_id,
+                task_type: "audio.persist_stems".to_string(),
+                resource_class: ResourceClass::CpuLight,
+                input_json: json!({
+                    "project_id": project_id,
+                    "bgm_path": bgm_path.to_string_lossy(),
+                    "vocals_path": vocals_path.to_string_lossy(),
+                }),
+                depends_on: vec![sep_id],
+                max_retries: 0,
+            },
+        ];
+
+        scheduler
+            .enqueue_dag(Some(project_id.to_string()), Some(run_id), nodes)
+            .await
     }
 
     pub async fn sync_segment_preview(
@@ -177,8 +287,49 @@ impl StudioService {
             None
         };
 
+        let bgm_stem_url = if let Some(bgm) =
+            assets.iter().find(|a| a.role == "separated_bgm_stem")
+        {
+            let p = PathBuf::from(&bgm.file_path);
+            if p.is_file() {
+                let id = format!("bgm-stem-{project_id}");
+                self.preview_server.register_asset(&id, p).await;
+                Some(self.preview_server.url_for(&id))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let vocals_stem_url = if let Some(vocals) =
+            assets.iter().find(|a| a.role == "separated_vocals_stem")
+        {
+            let p = PathBuf::from(&vocals.file_path);
+            if p.is_file() {
+                let id = format!("vocals-stem-{project_id}");
+                self.preview_server.register_asset(&id, p).await;
+                Some(self.preview_server.url_for(&id))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let dubbed_waveform_peaks = if let Some(wave) =
             assets.iter().find(|a| a.role == "dubbed_waveform")
+        {
+            tokio::fs::read(&wave.file_path)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Vec<f32>>(&b).ok())
+        } else {
+            None
+        };
+
+        let bgm_waveform_peaks = if let Some(wave) =
+            assets.iter().find(|a| a.role == "bgm_waveform")
         {
             tokio::fs::read(&wave.file_path)
                 .await
@@ -209,14 +360,20 @@ impl StudioService {
             None
         };
 
+        let has_separated_stems = bgm_stem_url.is_some();
+
         Ok(AudioMixState {
             dialogue_bus_url,
             dubbed_mix_url,
+            bgm_stem_url,
+            vocals_stem_url,
             dubbed_waveform_peaks,
+            bgm_waveform_peaks,
             synced_segment_urls,
             subtitle_vtt_url,
             config,
             has_rubberband: engine.has_rubberband,
+            has_separated_stems,
         })
     }
 
@@ -301,12 +458,24 @@ impl StudioService {
             );
         }
 
-        let orig_mix_path = assets
-            .iter()
-            .find(|a| a.role == "extracted_audio_mix")
-            .or_else(|| assets.iter().find(|a| a.role == "extracted_audio_ai"))
-            .map(|a| PathBuf::from(&a.file_path))
-            .filter(|p| p.is_file());
+        let bgm_stem_path = if config.use_separated_bgm {
+            assets
+                .iter()
+                .find(|a| a.role == "separated_bgm_stem")
+                .map(|a| PathBuf::from(&a.file_path))
+                .filter(|p| p.is_file())
+        } else {
+            None
+        };
+        let used_bgm_stem = bgm_stem_path.is_some();
+        let orig_mix_path = bgm_stem_path.or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.role == "extracted_audio_mix")
+                .or_else(|| assets.iter().find(|a| a.role == "extracted_audio_ai"))
+                .map(|a| PathBuf::from(&a.file_path))
+                .filter(|p| p.is_file())
+        });
 
         let total_duration_ms = assets
             .iter()
@@ -413,6 +582,7 @@ impl StudioService {
             synced_segment_urls,
             config,
             has_rubberband: engine.has_rubberband,
+            used_bgm_stem,
         })
     }
 
@@ -577,6 +747,137 @@ fn parse_mix_config_from_settings(settings_json: &str) -> AudioMixConfig {
         .and_then(|v| v.get("audio_mix").cloned())
         .and_then(|v| serde_json::from_value::<AudioMixConfig>(v).ok())
         .unwrap_or_default()
+}
+
+pub async fn handle_persist_stems(
+    db: &AppDatabase,
+    preview: &MediaPreviewServer,
+    task: &TaskRecord,
+) -> Result<Value, (String, String)> {
+    let input: Value = serde_json::from_str(&task.input_json)
+        .map_err(|e| ("E_INVALID_INPUT".into(), format!("Invalid task input JSON: {e}")))?;
+    let project_id = input
+        .get("project_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ("E_INVALID_INPUT".into(), "Missing project_id".into()))?;
+    let bgm_path = input
+        .get("bgm_path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ("E_INVALID_INPUT".into(), "Missing bgm_path".into()))?;
+    let vocals_path = input
+        .get("vocals_path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| ("E_INVALID_INPUT".into(), "Missing vocals_path".into()))?;
+
+    let bgm = PathBuf::from(bgm_path);
+    let vocals = PathBuf::from(vocals_path);
+    if !bgm.is_file() {
+        return Err((
+            "E_MISSING_OUTPUT".into(),
+            format!("Separated BGM stem file not found: {bgm_path}"),
+        ));
+    }
+    if !vocals.is_file() {
+        return Err((
+            "E_MISSING_OUTPUT".into(),
+            format!("Separated vocals stem file not found: {vocals_path}"),
+        ));
+    }
+
+    let bgm_info = inspect_media(&bgm)
+        .await
+        .map_err(|e| ("E_MEDIA_PROBE".into(), format!("Failed to inspect BGM stem: {e}")))?;
+    let vocals_info = inspect_media(&vocals)
+        .await
+        .map_err(|e| ("E_MEDIA_PROBE".into(), format!("Failed to inspect vocals stem: {e}")))?;
+
+    let bgm_clone = bgm.clone();
+    let peaks = tokio::task::spawn_blocking(move || compute_wav_waveform_peaks(&bgm_clone, 320))
+        .await
+        .map_err(|e| ("E_WAVEFORM".into(), format!("BGM waveform task failed: {e}")))?
+        .map_err(|e| ("E_WAVEFORM".into(), format!("BGM waveform computation failed: {e}")))?;
+
+    let wave_json = bgm
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("bgm_waveform.json");
+    let peaks_bytes = serde_json::to_vec(&peaks)
+        .map_err(|e| ("E_SERIALIZE".into(), format!("Failed to serialize BGM waveform: {e}")))?;
+    tokio::fs::write(&wave_json, peaks_bytes)
+        .await
+        .map_err(|e| ("E_IO".into(), format!("Failed to write BGM waveform cache: {e}")))?;
+
+    let ts = unix_now_tag();
+    db.upsert_media_asset_by_role(&MediaAssetRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        role: "separated_bgm_stem".to_string(),
+        file_path: bgm.to_string_lossy().into_owned(),
+        sha256: None,
+        duration_ms: Some(bgm_info.duration_ms),
+        width: None,
+        height: None,
+        fps_num: None,
+        fps_den: None,
+        audio_channels: bgm_info.audio_streams.first().map(|s| s.channels).or(Some(2)),
+        sample_rate: bgm_info.audio_streams.first().map(|s| s.sample_rate).or(Some(48_000)),
+        metadata_json: "{}".to_string(),
+        created_at: ts.clone(),
+    })
+    .await
+    .map_err(|e| ("E_DB".into(), e))?;
+
+    db.upsert_media_asset_by_role(&MediaAssetRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        role: "separated_vocals_stem".to_string(),
+        file_path: vocals.to_string_lossy().into_owned(),
+        sha256: None,
+        duration_ms: Some(vocals_info.duration_ms),
+        width: None,
+        height: None,
+        fps_num: None,
+        fps_den: None,
+        audio_channels: vocals_info.audio_streams.first().map(|s| s.channels).or(Some(2)),
+        sample_rate: vocals_info.audio_streams.first().map(|s| s.sample_rate).or(Some(48_000)),
+        metadata_json: "{}".to_string(),
+        created_at: ts.clone(),
+    })
+    .await
+    .map_err(|e| ("E_DB".into(), e))?;
+
+    db.upsert_media_asset_by_role(&MediaAssetRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        role: "bgm_waveform".to_string(),
+        file_path: wave_json.to_string_lossy().into_owned(),
+        sha256: None,
+        duration_ms: Some(bgm_info.duration_ms),
+        width: None,
+        height: None,
+        fps_num: None,
+        fps_den: None,
+        audio_channels: None,
+        sample_rate: None,
+        metadata_json: "{}".to_string(),
+        created_at: ts,
+    })
+    .await
+    .map_err(|e| ("E_DB".into(), e))?;
+
+    let bgm_id = format!("bgm-stem-{project_id}");
+    let vocals_id = format!("vocals-stem-{project_id}");
+    preview.register_asset(&bgm_id, bgm).await;
+    preview.register_asset(&vocals_id, vocals).await;
+
+    Ok(json!({
+        "project_id": project_id,
+        "bgm_path": bgm_path,
+        "vocals_path": vocals_path,
+        "bgm_stem_url": preview.url_for(&bgm_id),
+        "vocals_stem_url": preview.url_for(&vocals_id),
+        "bgm_waveform_peaks": peaks,
+    }))
 }
 
 fn unix_now_tag() -> String {
