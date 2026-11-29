@@ -13,7 +13,7 @@ describe("XakuStudio workstation shell", () => {
     });
   });
 
-  it("renders workstation dashboard, navigates across Stage 5 views, and switches themes", () => {
+  it("renders workstation dashboard, navigates across Stage 6 views, and switches themes", () => {
     render(<App />);
 
     expect(screen.getByText("XakuStudio")).toBeInTheDocument();
@@ -33,6 +33,18 @@ describe("XakuStudio workstation shell", () => {
     );
     expect(screen.getByText("Voice Audition Sample")).toBeInTheDocument();
     expect(screen.getByText(/Character Voice Profiles/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Manual Studio$/i }));
+    expect(
+      screen.getByRole("heading", { name: "Manual Studio & Timeline" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Audio Mix & Ducking")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Subtitle Studio$/i }));
+    expect(
+      screen.getByRole("heading", { name: "Subtitle Studio" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Khmer Style Settings")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Projects$/i }));
     expect(screen.getByText("New Project")).toBeInTheDocument();

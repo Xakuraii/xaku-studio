@@ -26,9 +26,9 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "home", label: "Home / Dashboard", icon: Home },
   { id: "projects", label: "Projects", icon: FolderKanban },
   { id: "auto-dubbing", label: "Auto-Dubbing", icon: Sparkles },
-  { id: "manual-studio", label: "Manual Studio", icon: Sliders, stageBadge: "S6" },
+  { id: "manual-studio", label: "Manual Studio", icon: Sliders },
   { id: "characters", label: "Characters & Voices", icon: Users },
-  { id: "subtitles", label: "Subtitle Studio", icon: Captions, stageBadge: "S6" },
+  { id: "subtitles", label: "Subtitle Studio", icon: Captions },
   { id: "models", label: "Models & Providers", icon: Cpu },
   { id: "settings", label: "Settings", icon: Settings },
 ];
@@ -86,7 +86,7 @@ export function Sidebar() {
       </nav>
 
       <div className="flex items-center justify-between border-t border-border px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">v0.1.0 · Stage 5</span>
+        <span className="text-[11px] text-muted-foreground">v0.1.0 · Stage 6</span>
         <Button
           variant="ghost"
           size="icon"

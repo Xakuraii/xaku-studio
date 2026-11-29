@@ -276,3 +276,77 @@ export interface VoicePreviewResult {
   duration_ms: number;
   voice_id: string;
 }
+
+export interface AudioMixConfig {
+  original_mode: "duck" | "mute" | "blend";
+  original_gain_db: number;
+  duck_level_db: number;
+  dialogue_gain_db: number;
+  normalize_loudness: boolean;
+}
+
+export interface SyncedSegmentAudioResult {
+  segment_id: string;
+  effective_tempo: number;
+  synced_url: string;
+  synced_duration_ms: number;
+  has_rubberband: boolean;
+}
+
+export interface AudioMixResult {
+  dialogue_bus_url: string;
+  dubbed_mix_url: string;
+  dubbed_waveform_peaks: number[];
+  synced_segment_count: number;
+  effective_tempos: Record<string, number>;
+  synced_segment_urls: Record<string, string>;
+  config: AudioMixConfig;
+  has_rubberband: boolean;
+}
+
+export interface AudioMixState {
+  dialogue_bus_url: string | null;
+  dubbed_mix_url: string | null;
+  dubbed_waveform_peaks: number[] | null;
+  synced_segment_urls: Record<string, string>;
+  subtitle_vtt_url: string | null;
+  config: AudioMixConfig;
+  has_rubberband: boolean;
+}
+
+export interface SubtitleStyleRecord {
+  id: string;
+  project_id: string | null;
+  name: string;
+  font_family: string;
+  font_size: number;
+  font_weight: number;
+  text_color: string;
+  outline_color: string;
+  outline_width: number;
+  shadow_color: string;
+  shadow_depth: number;
+  bg_opacity: number;
+  alignment: number;
+  margin_v: number;
+  is_default: number;
+}
+
+export interface SubtitleRecord {
+  id: string;
+  project_id: string;
+  segment_id: string | null;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  style_id: string | null;
+  position_override_json: string | null;
+}
+
+export interface SubtitleExportResult {
+  format: string;
+  file_path: string;
+  preview_url: string;
+  cue_count: number;
+  content: string;
+}
