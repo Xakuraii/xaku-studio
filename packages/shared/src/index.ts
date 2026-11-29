@@ -283,6 +283,7 @@ export interface AudioMixConfig {
   duck_level_db: number;
   dialogue_gain_db: number;
   normalize_loudness: boolean;
+  use_separated_bgm?: boolean;
 }
 
 export interface SyncedSegmentAudioResult {
@@ -302,16 +303,21 @@ export interface AudioMixResult {
   synced_segment_urls: Record<string, string>;
   config: AudioMixConfig;
   has_rubberband: boolean;
+  used_bgm_stem: boolean;
 }
 
 export interface AudioMixState {
   dialogue_bus_url: string | null;
   dubbed_mix_url: string | null;
+  bgm_stem_url: string | null;
+  vocals_stem_url: string | null;
   dubbed_waveform_peaks: number[] | null;
+  bgm_waveform_peaks: number[] | null;
   synced_segment_urls: Record<string, string>;
   subtitle_vtt_url: string | null;
   config: AudioMixConfig;
   has_rubberband: boolean;
+  has_separated_stems: boolean;
 }
 
 export interface SubtitleStyleRecord {
@@ -432,6 +438,7 @@ export interface AutoDubConfig {
   audio_mix: AudioMixConfig;
   auto_export: boolean;
   export_config: VideoExportConfig;
+  separate_audio?: boolean;
 }
 
 export interface AutoDubRunStatus {

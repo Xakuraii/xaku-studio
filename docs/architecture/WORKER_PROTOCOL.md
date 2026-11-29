@@ -103,6 +103,7 @@ XakuStudio runs a **persistent Python `3.12.10` worker** (`python -m xakustudio.
 | `translation.run` | Gemini structured Chinese → Khmer dialogue translation with glossary & scene context. |
 | `tts.list_voices` | Enumerate available target-language neural voices. |
 | `tts.synthesize` | Synthesize single line or batch Khmer speech WAVs (`edge-tts`). |
+| `audio.separate` | `torchaudio` `HDEMUCS_HIGH_MUSDB_PLUS` overlap-add source separation (`bgm_48k.wav` BGM+SFX and `vocals_48k.wav`). |
 
 ## 5. Custom JSON-RPC Error Codes
 

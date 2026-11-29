@@ -7,6 +7,7 @@ import type {
 } from "@xakustudio/shared";
 import {
   AudioWaveform,
+  Layers,
   Pause,
   Play,
   RefreshCw,
@@ -28,6 +29,8 @@ import {
   listProjects,
   listSubtitles,
   listSubtitleStyles,
+  separateProjectAudio,
+  subscribeSchedulerEvents,
   syncSegmentPreview,
   synthesizeSegmentTts,
   updateSegmentSync,
@@ -35,7 +38,7 @@ import {
 } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 
-type MonitorBus = "dubbed" | "dialogue" | "original";
+type MonitorBus = "dubbed" | "dialogue" | "bgm" | "vocals" | "original";
 
 const SPEAKER_COLORS = [
   "bg-blue-500/30 border-blue-400/70 text-blue-100",
@@ -87,6 +90,7 @@ export function ManualStudioView() {
     duck_level_db: -14.0,
     dialogue_gain_db: 1.0,
     normalize_loudness: true,
+    use_separated_bgm: true,
   });
 
   const projectsQuery = useQuery({
@@ -139,9 +143,48 @@ export function ManualStudioView() {
 
   useEffect(() => {
     if (mixQuery.data?.config) {
-      setMixConfig(mixQuery.data.config);
+      setMixConfig({
+        ...mixQuery.data.config,
+        use_separated_bgm: mixQuery.data.config.use_separated_bgm ?? true,
+      });
     }
   }, [mixQuery.data?.config]);
+
+  useEffect(() => {
+    if (!inTauri || !activeProjectId) return;
+    let disposed = false;
+    let unsub: (() => void) | undefined;
+    subscribeSchedulerEvents(
+      (task) => {
+        if (disposed || task.project_id !== activeProjectId) return;
+        if (task.task_type === "audio.persist_stems" && task.status === "completed") {
+          setFeedback("Separated BGM and original vocal stems are ready.");
+          queryClient.invalidateQueries({
+            queryKey: ["studio", "mix", activeProjectId],
+          });
+        } else if (
+          (task.task_type === "audio.separate" ||
+            task.task_type === "audio.persist_stems") &&
+          task.status === "failed"
+        ) {
+          setFeedback(
+            task.error_message || "Background audio separation failed."
+          );
+        }
+      },
+      () => {}
+    ).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unsub = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unsub?.();
+    };
+  }, [inTauri, activeProjectId, queryClient]);
 
   const segments = useMemo(
     () => transcriptQuery.data?.segments ?? [],
@@ -213,6 +256,12 @@ export function ManualStudioView() {
     }
     if (monitorBus === "dialogue") {
       return mixQuery.data?.dialogue_bus_url ?? null;
+    }
+    if (monitorBus === "bgm") {
+      return mixQuery.data?.bgm_stem_url ?? null;
+    }
+    if (monitorBus === "vocals") {
+      return mixQuery.data?.vocals_stem_url ?? null;
     }
     return null;
   }, [monitorBus, mixQuery.data]);
@@ -372,13 +421,25 @@ export function ManualStudioView() {
     },
   });
 
+  const separateMutation = useMutation({
+    mutationFn: () => separateProjectAudio(activeProjectId!),
+    onSuccess: () => {
+      setFeedback(
+        "Queued HDemucs background audio separation (BGM + SFX vs. original vocals)."
+      );
+    },
+    onError: (e: unknown) => {
+      setFeedback(e instanceof Error ? e.message : String(e));
+    },
+  });
+
   const buildMixMutation = useMutation({
     mutationFn: () => buildProjectAudioMix(activeProjectId!, mixConfig),
     onSuccess: (res) => {
       setFeedback(
         `Built dubbed mix from ${res.synced_segment_count} aligned lines (${
           res.has_rubberband ? "rubberband" : "atempo"
-        } + sidechain ducking).`
+        }${res.used_bgm_stem ? ", clean BGM stem" : ", original mix"} + sidechain ducking).`
       );
       setMonitorBus("dubbed");
       queryClient.invalidateQueries({
@@ -390,8 +451,18 @@ export function ManualStudioView() {
     },
   });
 
-  const origWave = summaryQuery.data?.waveform_peaks ?? [];
-  const dubbedWave = mixQuery.data?.dubbed_waveform_peaks ?? [];
+  const origWave = useMemo(
+    () => summaryQuery.data?.waveform_peaks ?? [],
+    [summaryQuery.data?.waveform_peaks]
+  );
+  const dubbedWave = useMemo(
+    () => mixQuery.data?.dubbed_waveform_peaks ?? [],
+    [mixQuery.data?.dubbed_waveform_peaks]
+  );
+  const bgmWave = useMemo(
+    () => mixQuery.data?.bgm_waveform_peaks ?? [],
+    [mixQuery.data?.bgm_waveform_peaks]
+  );
   const sampleWave = (peaks: number[], count: number) => {
     if (peaks.length === 0) return [];
     const step = peaks.length / count;
@@ -402,6 +473,7 @@ export function ManualStudioView() {
   };
   const origBars = useMemo(() => sampleWave(origWave, 140), [origWave]);
   const dubbedBars = useMemo(() => sampleWave(dubbedWave, 140), [dubbedWave]);
+  const bgmBars = useMemo(() => sampleWave(bgmWave, 140), [bgmWave]);
 
   return (
     <div className="space-y-6">
@@ -434,6 +506,17 @@ export function ManualStudioView() {
           </select>
 
           <Button
+            variant="secondary"
+            onClick={() => separateMutation.mutate()}
+            disabled={!inTauri || !activeProjectId || separateMutation.isPending}
+          >
+            <Layers className="h-4 w-4" />
+            {separateMutation.isPending
+              ? "Queuing..."
+              : "Separate Vocals & BGM"}
+          </Button>
+
+          <Button
             onClick={() => buildMixMutation.mutate()}
             disabled={!inTauri || !activeProjectId || buildMixMutation.isPending}
           >
@@ -456,27 +539,37 @@ export function ManualStudioView() {
               <Play className="h-4 w-4 text-primary" />
               Synchronized Preview
             </CardTitle>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   ["dubbed", "Dubbed Mix"],
                   ["dialogue", "Dialogue Only"],
+                  ["bgm", "Clean BGM"],
+                  ["vocals", "Original Vocals"],
                   ["original", "Original Audio"],
                 ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setMonitorBus(mode)}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                    monitorBus === mode
-                      ? "bg-primary text-primary-foreground"
-                      : "border border-border bg-surface text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+              ).map(([mode, label]) => {
+                const unavailable =
+                  (mode === "bgm" && !mixQuery.data?.bgm_stem_url) ||
+                  (mode === "vocals" && !mixQuery.data?.vocals_stem_url);
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={unavailable}
+                    onClick={() => setMonitorBus(mode)}
+                    className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                      unavailable
+                        ? "border border-border bg-surface text-muted-foreground/40 cursor-not-allowed"
+                        : monitorBus === mode
+                          ? "bg-primary text-primary-foreground cursor-pointer"
+                          : "border border-border bg-surface text-muted-foreground hover:text-foreground cursor-pointer"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -577,6 +670,13 @@ export function ManualStudioView() {
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Badge tone={mixQuery.data?.dubbed_mix_url ? "success" : "neutral"}>
                   {mixQuery.data?.dubbed_mix_url ? "Mix Ready" : "Mix Not Built"}
+                </Badge>
+                <Badge
+                  tone={mixQuery.data?.has_separated_stems ? "success" : "neutral"}
+                >
+                  {mixQuery.data?.has_separated_stems
+                    ? "BGM Stem Ready"
+                    : "No BGM Stem"}
                 </Badge>
                 <Badge tone="neutral">
                   {mixQuery.data?.has_rubberband ? "Rubberband" : "ATempo"}
@@ -694,6 +794,21 @@ export function ManualStudioView() {
               />
               <span>EBU R128 Loudness Normalization (-16 LUFS)</span>
             </label>
+
+            <label className="flex items-center gap-2 text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={mixConfig.use_separated_bgm ?? true}
+                onChange={(e) =>
+                  setMixConfig((c) => ({
+                    ...c,
+                    use_separated_bgm: e.target.checked,
+                  }))
+                }
+                className="accent-primary"
+              />
+              <span>Use separated BGM stem (mute original vocals)</span>
+            </label>
           </CardContent>
         </Card>
       </div>
@@ -754,6 +869,26 @@ export function ManualStudioView() {
                 )}
               </div>
             </div>
+
+            {/* Track 1b: Separated Clean BGM Waveform */}
+            {bgmBars.length > 0 && (
+              <div>
+                <div className="mb-1 text-[10px] uppercase tracking-wider text-emerald-400/90">
+                  Separated BGM &amp; SFX Stem Waveform
+                </div>
+                <div className="flex h-10 items-center gap-0.5 rounded bg-background/60 px-1">
+                  {bgmBars.map((amp, i) => (
+                    <div
+                      key={i}
+                      className="flex-1 rounded-xs bg-emerald-400/70"
+                      style={{
+                        height: `${Math.max(10, Math.round(amp * 100))}%`,
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Track 2: Dubbed Mix Waveform */}
             <div>

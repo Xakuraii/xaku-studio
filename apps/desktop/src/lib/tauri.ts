@@ -422,6 +422,16 @@ export async function buildProjectAudioMix(
   });
 }
 
+export async function separateProjectAudio(
+  projectId: string,
+  device?: string
+): Promise<TaskRecord[]> {
+  return invoke<TaskRecord[]>("separate_project_audio", {
+    projectId,
+    device: device ?? null,
+  });
+}
+
 export async function listSubtitleStyles(
   projectId?: string
 ): Promise<SubtitleStyleRecord[]> {

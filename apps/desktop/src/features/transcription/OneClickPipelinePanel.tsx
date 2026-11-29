@@ -28,6 +28,8 @@ const TASK_LABELS: Record<string, string> = {
   "stt.transcribe": "1. Speech Recognition",
   "diarization.run": "2. Speaker Diarization",
   "voice.analyze": "3. Voice Analysis",
+  "audio.separate": "Separate BGM & Vocals",
+  "audio.persist_stems": "Save Separated Stems",
   "transcript.persist": "Save Transcript",
   "speakers.apply": "Assign Speakers",
   "pipeline.ensure_speakers": "Default Speaker Setup",
@@ -81,8 +83,10 @@ export function OneClickPipelinePanel({
       duck_level_db: -14.0,
       dialogue_gain_db: 1.0,
       normalize_loudness: true,
+      use_separated_bgm: true,
     },
     auto_export: true,
+    separate_audio: false,
     export_config: {
       encoder: "auto",
       quality_preset: "balanced",
@@ -295,6 +299,21 @@ export function OneClickPipelinePanel({
                 className="accent-primary"
               />
               <span>Multi-Speaker Diarization (requires HF_TOKEN)</span>
+            </label>
+
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.separate_audio ?? false}
+                onChange={(e) =>
+                  setConfig((c) => ({
+                    ...c,
+                    separate_audio: e.target.checked,
+                  }))
+                }
+                className="accent-primary"
+              />
+              <span>Separate BGM &amp; SFX (HDemucs)</span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer">
