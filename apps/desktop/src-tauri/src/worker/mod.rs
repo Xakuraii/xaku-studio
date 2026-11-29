@@ -20,34 +20,120 @@ use protocol::{
 };
 use win_job::WinJobObject;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerLaunchMode {
+    PythonModule,
+    SidecarExecutable,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
     pub python_executable: PathBuf,
     pub working_dir: PathBuf,
+    pub launch_mode: WorkerLaunchMode,
     pub request_timeout: Duration,
     pub env: Vec<(String, String)>,
 }
 
 impl WorkerConfig {
-    /// Discover the pinned `.venv` Python 3.12.10 interpreter and repository root in dev mode.
+    /// Discover the Python 3.12.10 interpreter (or packaged sidecar) for dev & release builds.
     pub fn discover_default() -> Self {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(cwd);
+        }
+        if let Some(ref dir) = exe_dir {
+            candidates.push(dir.clone());
         }
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         candidates.push(manifest_dir);
 
         let repo_root = candidates
             .into_iter()
-            .find_map(|start| find_repo_root(&start))
+            .find_map(|start| find_repo_root(&start));
+        let explicit = std::env::var("XAKUSTUDIO_PYTHON")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+
+        Self::resolve_from_roots(exe_dir.as_deref(), repo_root.as_deref(), explicit.as_deref())
+    }
+
+    /// Resolve worker binary, launch mode, working directory, and PYTHONPATH deterministically.
+    pub fn resolve_from_roots(
+        exe_dir: Option<&Path>,
+        repo_root: Option<&Path>,
+        explicit_python: Option<&str>,
+    ) -> Self {
+        let dev_src = repo_root.map(|r| r.join("engine").join("python").join("src"));
+        let pkg_src = exe_dir.map(|d| d.join("resources").join("engine").join("python").join("src"));
+
+        let mut env = Vec::new();
+        if let Some(src) = dev_src
+            .as_ref()
+            .filter(|p| p.is_dir())
+            .or_else(|| pkg_src.as_ref().filter(|p| p.is_dir()))
+        {
+            env.push(("PYTHONPATH".to_string(), prepend_pythonpath(src)));
+        }
+
+        if let Some(explicit) = explicit_python {
+            return Self {
+                python_executable: PathBuf::from(explicit),
+                working_dir: repo_root
+                    .or(exe_dir)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from(".")),
+                launch_mode: WorkerLaunchMode::PythonModule,
+                request_timeout: Duration::from_secs(30),
+                env,
+            };
+        }
+
+        if let Some(dir) = exe_dir {
+            let sidecar_candidates = [
+                dir.join("xakustudio-worker.exe"),
+                dir.join("resources").join("xakustudio-worker.exe"),
+                dir.join("xakustudio-worker"),
+                dir.join("resources").join("xakustudio-worker"),
+            ];
+            if let Some(sidecar) = sidecar_candidates.into_iter().find(|p| p.is_file()) {
+                return Self {
+                    python_executable: sidecar,
+                    working_dir: dir.to_path_buf(),
+                    launch_mode: WorkerLaunchMode::SidecarExecutable,
+                    request_timeout: Duration::from_secs(30),
+                    env: Vec::new(),
+                };
+            }
+
+            let embedded_candidates = [
+                dir.join("resources").join(".venv").join("Scripts").join("python.exe"),
+                dir.join("python").join("python.exe"),
+                dir.join("resources").join(".venv").join("bin").join("python"),
+            ];
+            if let Some(py) = embedded_candidates.into_iter().find(|p| p.is_file()) {
+                return Self {
+                    python_executable: py,
+                    working_dir: dir.join("resources"),
+                    launch_mode: WorkerLaunchMode::PythonModule,
+                    request_timeout: Duration::from_secs(30),
+                    env,
+                };
+            }
+        }
+
+        let working_dir = repo_root
+            .or(exe_dir)
+            .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let python_executable = if let Ok(explicit) = std::env::var("XAKUSTUDIO_PYTHON") {
-            PathBuf::from(explicit)
-        } else {
-            let venv_win = repo_root.join(".venv").join("Scripts").join("python.exe");
-            let venv_unix = repo_root.join(".venv").join("bin").join("python");
+        let python_executable = if let Some(root) = repo_root {
+            let venv_win = root.join(".venv").join("Scripts").join("python.exe");
+            let venv_unix = root.join(".venv").join("bin").join("python");
             if venv_win.exists() {
                 venv_win
             } else if venv_unix.exists() {
@@ -55,15 +141,32 @@ impl WorkerConfig {
             } else {
                 PathBuf::from("python")
             }
+        } else {
+            PathBuf::from("python")
         };
 
         Self {
             python_executable,
-            working_dir: repo_root,
+            working_dir,
+            launch_mode: WorkerLaunchMode::PythonModule,
             request_timeout: Duration::from_secs(30),
-            env: Vec::new(),
+            env,
         }
     }
+}
+
+fn prepend_pythonpath(src_dir: &Path) -> String {
+    let mut paths = vec![src_dir.to_path_buf()];
+    if let Some(existing) = std::env::var_os("PYTHONPATH") {
+        for p in std::env::split_paths(&existing) {
+            if p != src_dir {
+                paths.push(p);
+            }
+        }
+    }
+    std::env::join_paths(paths)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| src_dir.to_string_lossy().into_owned())
 }
 
 fn find_repo_root(start: &Path) -> Option<PathBuf> {
@@ -149,9 +252,10 @@ impl WorkerManager {
         .await;
 
         let mut cmd = tokio::process::Command::new(&self.config.python_executable);
-        cmd.arg("-m")
-            .arg("xakustudio.worker")
-            .current_dir(&self.config.working_dir)
+        if self.config.launch_mode == WorkerLaunchMode::PythonModule {
+            cmd.arg("-m").arg("xakustudio.worker");
+        }
+        cmd.current_dir(&self.config.working_dir)
             .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::piped())
@@ -523,5 +627,42 @@ impl WorkerManager {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_sidecar_and_packaged_python_precedence() {
+        let root = std::env::temp_dir().join(format!("xaku_worker_cfg_{}", Uuid::new_v4()));
+        let exe_dir = root.join("bin");
+        let res_dir = exe_dir.join("resources");
+        let repo_dir = root.join("repo");
+        let py_src = repo_dir.join("engine").join("python").join("src");
+        std::fs::create_dir_all(&res_dir).unwrap();
+        std::fs::create_dir_all(&py_src).unwrap();
+
+        let sidecar = res_dir.join("xakustudio-worker.exe");
+        std::fs::write(&sidecar, b"stub").unwrap();
+        let cfg_sidecar =
+            WorkerConfig::resolve_from_roots(Some(&exe_dir), Some(&repo_dir), None);
+        assert_eq!(cfg_sidecar.launch_mode, WorkerLaunchMode::SidecarExecutable);
+        assert_eq!(cfg_sidecar.python_executable, sidecar);
+
+        let cfg_explicit = WorkerConfig::resolve_from_roots(
+            Some(&exe_dir),
+            Some(&repo_dir),
+            Some("C:\\custom\\python.exe"),
+        );
+        assert_eq!(cfg_explicit.launch_mode, WorkerLaunchMode::PythonModule);
+        assert_eq!(
+            cfg_explicit.python_executable,
+            PathBuf::from("C:\\custom\\python.exe")
+        );
+        assert!(cfg_explicit.env.iter().any(|(k, _)| k == "PYTHONPATH"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

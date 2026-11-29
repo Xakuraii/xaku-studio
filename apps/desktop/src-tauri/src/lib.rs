@@ -75,7 +75,7 @@ pub fn run() {
             });
 
             let mut worker_config = WorkerConfig::discover_default();
-            worker_config.env = vec![
+            worker_config.env.extend([
                 (
                     "XAKU_MODELS_DIR".to_string(),
                     models_dir.to_string_lossy().into_owned(),
@@ -88,7 +88,7 @@ pub fn run() {
                     "HF_HUB_DISABLE_SYMLINKS_WARNING".to_string(),
                     "1".to_string(),
                 ),
-            ];
+            ]);
 
             let worker = WorkerManager::new(worker_config, Arc::clone(&sink) as Arc<dyn WorkerEventSink>);
             app.manage(Arc::clone(&worker));

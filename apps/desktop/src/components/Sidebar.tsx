@@ -88,7 +88,7 @@ export function Sidebar() {
       </nav>
 
       <div className="flex items-center justify-between border-t border-border px-3 py-2.5">
-        <span className="text-[11px] text-muted-foreground">v0.1.0 · Stage 7</span>
+        <span className="text-[11px] text-muted-foreground">v0.1.0 · v1.0 Ready</span>
         <Button
           variant="ghost"
           size="icon"
