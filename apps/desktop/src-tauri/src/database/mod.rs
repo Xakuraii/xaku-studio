@@ -728,7 +728,7 @@ impl AppDatabase {
             r#"
             SELECT pipeline_run_id FROM tasks
             WHERE project_id = ?1 AND pipeline_run_id IS NOT NULL
-            ORDER BY created_at DESC LIMIT 1
+            ORDER BY created_at DESC, rowid DESC LIMIT 1
             "#,
         )
         .bind(project_id)
@@ -741,13 +741,49 @@ impl AppDatabase {
         };
 
         sqlx::query_as::<_, TaskRecord>(
-            "SELECT * FROM tasks WHERE project_id = ?1 AND pipeline_run_id = ?2 ORDER BY created_at ASC",
+            "SELECT * FROM tasks WHERE project_id = ?1 AND pipeline_run_id = ?2 ORDER BY created_at ASC, rowid ASC",
         )
         .bind(project_id)
         .bind(run_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("Failed to list latest run tasks: {e}"))
+    }
+
+    pub async fn list_run_tasks(&self, run_id: &str) -> Result<Vec<TaskRecord>, String> {
+        sqlx::query_as::<_, TaskRecord>(
+            "SELECT * FROM tasks WHERE pipeline_run_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to list tasks for run '{run_id}': {e}"))
+    }
+
+    pub async fn resume_pipeline_run(&self, run_id: &str) -> Result<Vec<TaskRecord>, String> {
+        let res = sqlx::query(
+            r#"
+            UPDATE tasks SET
+                status = 'queued',
+                progress = 0.0,
+                stage_message = 'Queued for resume',
+                error_code = NULL,
+                error_message = NULL,
+                completed_at = NULL,
+                retry_count = retry_count + 1
+            WHERE pipeline_run_id = ?1 AND status IN ('failed', 'cancelled', 'interrupted')
+            "#,
+        )
+        .bind(run_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to resume pipeline run '{run_id}': {e}"))?;
+
+        if res.rows_affected() == 0 {
+            return Err("No failed, cancelled, or interrupted tasks found to resume in this run".to_string());
+        }
+
+        self.list_run_tasks(run_id).await
     }
 
     pub async fn replace_dialogue_segments(

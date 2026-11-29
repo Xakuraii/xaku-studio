@@ -234,6 +234,28 @@ impl TaskScheduler {
         Ok(updated)
     }
 
+    /// Resume a pipeline run by re-queuing failed/cancelled/interrupted tasks while keeping completed ones.
+    pub async fn resume_pipeline_run(&self, run_id: &str) -> Result<Vec<TaskRecord>, String> {
+        let tasks = self.db.resume_pipeline_run(run_id).await?;
+        for t in &tasks {
+            (self.on_task_update)(t);
+        }
+        self.notify.notify_one();
+        Ok(tasks)
+    }
+
+    /// Cancel all queued or active tasks belonging to a pipeline run.
+    pub async fn cancel_pipeline_run(&self, run_id: &str) -> Result<usize, String> {
+        let tasks = self.db.list_run_tasks(run_id).await?;
+        let mut cancelled = 0usize;
+        for t in tasks {
+            if matches!(t.status.as_str(), "queued" | "running") && self.cancel_task(&t.id).await? {
+                cancelled += 1;
+            }
+        }
+        Ok(cancelled)
+    }
+
     async fn dispatch_ready_tasks(self: &Arc<Self>) -> Result<(), String> {
         let queued = self.db.list_queued_tasks().await?;
         for task in queued {
