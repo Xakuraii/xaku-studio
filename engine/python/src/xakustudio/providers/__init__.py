@@ -14,6 +14,7 @@ def build_default_registry() -> ProviderRegistry:
     pyannote_ok = importlib.util.find_spec("pyannote.audio") is not None
     genai_ok = importlib.util.find_spec("google.genai") is not None
     edge_tts_ok = importlib.util.find_spec("edge_tts") is not None
+    torchaudio_ok = importlib.util.find_spec("torchaudio") is not None
 
     registry.register(
         ProviderMetadata(
@@ -92,6 +93,22 @@ def build_default_registry() -> ProviderRegistry:
             license="Microsoft Neural Speech / Edge TTS",
             available=edge_tts_ok,
             unavailable_reason=None if edge_tts_ok else "edge-tts package not installed",
+        )
+    )
+    registry.register(
+        ProviderMetadata(
+            provider_id="hdemucs-separation",
+            name="Hybrid Demucs Audio Separation",
+            version="2.9.1",
+            capability="audio_separation",
+            supported_languages=["multilingual"],
+            supported_features=["vocals_bgm_split", "chunked_4gb_vram"],
+            required_hardware="GPU (4 GB VRAM chunked) or CPU",
+            is_local=True,
+            requires_credential=False,
+            license="BSD-2-Clause / MIT (torchaudio HDemucs)",
+            available=torchaudio_ok,
+            unavailable_reason=None if torchaudio_ok else "torchaudio package not installed",
         )
     )
     return registry

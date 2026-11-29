@@ -98,6 +98,12 @@ def _lazy_tts_list_voices(payload: dict[str, Any], ctx: TaskContext) -> dict[str
     return handle_list_voices(payload, ctx)
 
 
+def _lazy_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.separation.hdemucs_provider import handle_audio_separate
+
+    return handle_audio_separate(payload, ctx)
+
+
 class WorkerServer:
     """Reads NDJSON JSON-RPC requests from stdin and dispatches handlers."""
 
@@ -125,6 +131,7 @@ class WorkerServer:
             "translation.run": _lazy_translate,
             "tts.synthesize": _lazy_tts_synthesize,
             "tts.list_voices": _lazy_tts_list_voices,
+            "audio.separate": _lazy_audio_separate,
         }
 
     def register_task_handler(self, task_type: str, handler: TaskHandler) -> None:
@@ -324,10 +331,12 @@ class WorkerServer:
             self._loaded_models.clear()
 
         from xakustudio.diarization.pyannote_provider import unload_all as unload_diar
+        from xakustudio.separation.hdemucs_provider import unload_all as unload_sep
         from xakustudio.transcription.whisper_provider import unload_all as unload_stt
 
         unload_stt()
         unload_diar()
+        unload_sep()
 
         cuda_cleared = False
         try:
