@@ -4,14 +4,17 @@
   "version": "0.1.0",
   "workspaces": [
     "apps/desktop",
+    "apps/web",
     "packages/shared"
   ],
   "scripts": {
     "dev": "npm --workspace @xakustudio/desktop run tauri:dev",
     "dev:ui": "npm --workspace @xakustudio/desktop run dev",
-    "build": "npm --workspace @xakustudio/desktop run build",
+    "build": "npm --workspace @xakustudio/desktop run build && npm --workspace @xakustudio/web run build",
     "tauri:build": "npm --workspace @xakustudio/desktop run tauri:build",
     "test": "npm --workspace @xakustudio/desktop run test",
-    "typecheck": "npm --workspace @xakustudio/desktop run typecheck"
+    "typecheck": "npm --workspace @xakustudio/desktop run typecheck && npm --workspace @xakustudio/web run typecheck",
+    "web:dev": "npm --workspace @xakustudio/web run dev",
+    "web:build": "npm --workspace @xakustudio/web run build"
   }
 }

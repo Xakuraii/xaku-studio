@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Noto Sans Khmer", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-background: #0b0f17;
+  --color-foreground: #f1f5f9;
+  --color-surface: #111827;
+  --color-surface-elevated: #172033;
+  --color-border: #233047;
+  --color-muted: #1a2438;
+  --color-muted-foreground: #94a3b8;
+  --color-primary: #3b82f6;
+  --color-primary-foreground: #ffffff;
+}
+
+html {
+  scroll-behavior: smooth;
+  color-scheme: dark;
+  font-family: var(--font-sans);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #233047 transparent;
+}
