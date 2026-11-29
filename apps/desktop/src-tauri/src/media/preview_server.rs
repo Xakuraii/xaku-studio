@@ -76,6 +76,8 @@ fn content_type_for(path: &Path) -> &'static str {
         Some("wav") => "audio/wav",
         Some("mp3") => "audio/mpeg",
         Some("m4a") | Some("aac") => "audio/mp4",
+        Some("vtt") => "text/vtt; charset=utf-8",
+        Some("srt") | Some("ass") => "text/plain; charset=utf-8",
         Some("json") => "application/json",
         _ => "application/octet-stream",
     }

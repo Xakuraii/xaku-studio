@@ -1,25 +1,41 @@
+import type { MouseEvent } from "react";
+import { triggerThemeViewTransition } from "@/components/ui/animated-theme-toggler";
+import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { useAppStore } from "@/stores/appStore";
+import { useAppStore, type ThemeMode } from "@/stores/appStore";
 
 export function SettingsView() {
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
 
+  const switchTheme = (
+    next: ThemeMode,
+    event: MouseEvent<HTMLButtonElement>
+  ) => {
+    if (theme === next) return;
+    triggerThemeViewTransition(
+      event.currentTarget,
+      () => {
+        document.documentElement.classList.toggle("dark", next === "dark");
+        setTheme(next);
+      },
+      { duration: 420, variant: "circle" }
+    );
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Application appearance and runtime preferences.
-        </p>
-      </div>
+      <PageHeader
+        title="Settings"
+        description="Application appearance and runtime preferences."
+      />
 
       <Card>
         <CardHeader>
           <CardTitle>Appearance</CardTitle>
         </CardHeader>
-        <CardContent className="flex items-center justify-between">
+        <CardContent className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="text-sm font-medium">Color Theme</div>
             <div className="text-xs text-muted-foreground">
@@ -30,14 +46,14 @@ export function SettingsView() {
             <Button
               size="sm"
               variant={theme === "dark" ? "default" : "secondary"}
-              onClick={() => setTheme("dark")}
+              onClick={(e) => switchTheme("dark", e)}
             >
               Dark
             </Button>
             <Button
               size="sm"
               variant={theme === "light" ? "default" : "secondary"}
-              onClick={() => setTheme("light")}
+              onClick={(e) => switchTheme("light", e)}
             >
               Light
             </Button>

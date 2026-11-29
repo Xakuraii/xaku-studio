@@ -13,6 +13,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   createProject,
   deleteProject,
@@ -190,41 +191,33 @@ export function ProjectsView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">Projects</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Create localization projects, import source dramas non-destructively,
-            and inspect media streams via FFprobe.
-          </p>
-        </div>
-
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={!inTauri || openManifestMutation.isPending}
-          onClick={handleOpenExistingXaku}
-        >
-          <FolderOpen className="h-3.5 w-3.5" />
-          Open .xaku Project
-        </Button>
-      </div>
+      <PageHeader
+        title="Projects"
+        description="Create localization projects, import source dramas non-destructively, and inspect media streams via FFprobe."
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!inTauri || openManifestMutation.isPending}
+            onClick={handleOpenExistingXaku}
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            Open .xaku Project
+          </Button>
+        }
+      />
 
       {!inTauri && (
-        <Card className="border-amber-500/40 bg-amber-500/5">
-          <CardContent className="pt-4 text-xs text-amber-300">
-            Project persistence and FFmpeg media import require the Tauri desktop
-            runtime (<code className="font-mono">npm run dev</code>).
-          </CardContent>
-        </Card>
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+          Project persistence and FFmpeg media import require the Tauri desktop
+          runtime (<code className="font-mono">npm run dev</code>).
+        </div>
       )}
 
       {actionError && (
-        <Card className="border-red-500/40 bg-red-500/10">
-          <CardContent className="pt-4 text-xs text-red-400">
-            {actionError}
-          </CardContent>
-        </Card>
+        <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+          {actionError}
+        </div>
       )}
 
       <div className="grid gap-6 lg:grid-cols-12">

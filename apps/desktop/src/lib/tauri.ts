@@ -1,8 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AudioMixConfig,
+  AudioMixResult,
+  AudioMixState,
+  AutoDubConfig,
+  AutoDubRunStatus,
   DialogueSegmentRecord,
   DownloadRecord,
+  ExportHistoryItem,
+  ExportStartResult,
   GlossaryEntryRecord,
   MediaEngineStatus,
   ProjectRecord,
@@ -10,10 +17,15 @@ import type {
   ProviderCatalogEntry,
   SelfTestResult,
   SpeakerRecord,
+  SubtitleExportResult,
+  SubtitleRecord,
+  SubtitleStyleRecord,
+  SyncedSegmentAudioResult,
   SystemResourceInfo,
   TaskProgressEvent,
   TaskRecord,
   TranscriptPayload,
+  VideoExportConfig,
   VoicePreset,
   VoicePreviewResult,
   WorkerStatus,
@@ -365,6 +377,194 @@ export async function getSegmentAudioUrls(
 ): Promise<Record<string, string>> {
   return invoke<Record<string, string>>("get_segment_audio_urls", {
     projectId,
+  });
+}
+
+export async function updateSegmentSync(input: {
+  segmentId: string;
+  startMs: number;
+  endMs: number;
+  syncMode: "fit_tempo" | "natural" | "manual";
+  speedRatio: number;
+  gainDb: number;
+}): Promise<DialogueSegmentRecord> {
+  return invoke<DialogueSegmentRecord>("update_segment_sync", {
+    segmentId: input.segmentId,
+    startMs: input.startMs,
+    endMs: input.endMs,
+    syncMode: input.syncMode,
+    speedRatio: input.speedRatio,
+    gainDb: input.gainDb,
+  });
+}
+
+export async function syncSegmentPreview(
+  segmentId: string
+): Promise<SyncedSegmentAudioResult> {
+  return invoke<SyncedSegmentAudioResult>("sync_segment_preview", {
+    segmentId,
+  });
+}
+
+export async function getAudioMixState(
+  projectId: string
+): Promise<AudioMixState> {
+  return invoke<AudioMixState>("get_audio_mix_state", { projectId });
+}
+
+export async function buildProjectAudioMix(
+  projectId: string,
+  config: AudioMixConfig
+): Promise<AudioMixResult> {
+  return invoke<AudioMixResult>("build_project_audio_mix", {
+    projectId,
+    config,
+  });
+}
+
+export async function separateProjectAudio(
+  projectId: string,
+  device?: string
+): Promise<TaskRecord[]> {
+  return invoke<TaskRecord[]>("separate_project_audio", {
+    projectId,
+    device: device ?? null,
+  });
+}
+
+export async function listSubtitleStyles(
+  projectId?: string
+): Promise<SubtitleStyleRecord[]> {
+  return invoke<SubtitleStyleRecord[]>("list_subtitle_styles", {
+    projectId: projectId ?? null,
+  });
+}
+
+export async function upsertSubtitleStyle(
+  style: SubtitleStyleRecord
+): Promise<SubtitleStyleRecord> {
+  return invoke<SubtitleStyleRecord>("upsert_subtitle_style", { style });
+}
+
+export async function listSubtitles(
+  projectId: string
+): Promise<SubtitleRecord[]> {
+  return invoke<SubtitleRecord[]>("list_subtitles", { projectId });
+}
+
+export async function syncSubtitlesFromSegments(input: {
+  projectId: string;
+  styleId?: string;
+  preferTranslated?: boolean;
+}): Promise<SubtitleRecord[]> {
+  return invoke<SubtitleRecord[]>("sync_subtitles_from_segments", {
+    projectId: input.projectId,
+    styleId: input.styleId ?? null,
+    preferTranslated: input.preferTranslated ?? true,
+  });
+}
+
+export async function upsertSubtitleCue(input: {
+  id?: string;
+  projectId: string;
+  segmentId?: string | null;
+  startMs: number;
+  endMs: number;
+  text: string;
+  styleId?: string | null;
+}): Promise<SubtitleRecord> {
+  return invoke<SubtitleRecord>("upsert_subtitle_cue", {
+    id: input.id ?? null,
+    projectId: input.projectId,
+    segmentId: input.segmentId ?? null,
+    startMs: input.startMs,
+    endMs: input.endMs,
+    text: input.text,
+    styleId: input.styleId ?? null,
+  });
+}
+
+export async function deleteSubtitleCue(
+  projectId: string,
+  id: string
+): Promise<void> {
+  return invoke<void>("delete_subtitle_cue", { projectId, id });
+}
+
+export async function exportSubtitles(input: {
+  projectId: string;
+  format: "srt" | "vtt" | "ass";
+  styleId?: string;
+}): Promise<SubtitleExportResult> {
+  return invoke<SubtitleExportResult>("export_subtitles", {
+    projectId: input.projectId,
+    format: input.format,
+    styleId: input.styleId ?? null,
+  });
+}
+
+export async function startVideoExport(
+  projectId: string,
+  config: VideoExportConfig
+): Promise<ExportStartResult> {
+  return invoke<ExportStartResult>("start_video_export", {
+    projectId,
+    config,
+  });
+}
+
+export async function listProjectExports(
+  projectId: string
+): Promise<ExportHistoryItem[]> {
+  return invoke<ExportHistoryItem[]>("list_project_exports", { projectId });
+}
+
+export async function revalidateExport(
+  exportId: string
+): Promise<ExportHistoryItem> {
+  return invoke<ExportHistoryItem>("revalidate_export", { exportId });
+}
+
+export async function deleteExportRecord(
+  exportId: string,
+  deleteFile: boolean
+): Promise<void> {
+  return invoke<void>("delete_export_record", { exportId, deleteFile });
+}
+
+export async function startAutoDubPipeline(
+  projectId: string,
+  config: AutoDubConfig
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("start_auto_dub_pipeline", {
+    projectId,
+    config,
+  });
+}
+
+export async function getAutoDubStatus(
+  projectId: string
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("get_auto_dub_status", { projectId });
+}
+
+export async function resumeAutoDubPipeline(
+  projectId: string,
+  runId?: string
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("resume_auto_dub_pipeline", {
+    projectId,
+    runId: runId ?? null,
+  });
+}
+
+export async function cancelAutoDubPipeline(
+  projectId: string,
+  runId?: string
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("cancel_auto_dub_pipeline", {
+    projectId,
+    runId: runId ?? null,
   });
 }
 

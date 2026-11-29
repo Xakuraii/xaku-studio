@@ -13,8 +13,11 @@ use tauri::{AppHandle, Emitter, Manager};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use core::export::ExportService;
 use core::localization::LocalizationService;
+use core::pipeline::PipelineService;
 use core::projects::ProjectManager;
+use core::studio::StudioService;
 use core::transcription::TranscriptionService;
 use database::AppDatabase;
 use downloads::DownloadManager;
@@ -73,7 +76,7 @@ pub fn run() {
             });
 
             let mut worker_config = WorkerConfig::discover_default();
-            worker_config.env = vec![
+            worker_config.env.extend([
                 (
                     "XAKU_MODELS_DIR".to_string(),
                     models_dir.to_string_lossy().into_owned(),
@@ -86,7 +89,7 @@ pub fn run() {
                     "HF_HUB_DISABLE_SYMLINKS_WARNING".to_string(),
                     "1".to_string(),
                 ),
-            ];
+            ]);
 
             let worker = WorkerManager::new(worker_config, Arc::clone(&sink) as Arc<dyn WorkerEventSink>);
             app.manage(Arc::clone(&worker));
@@ -159,7 +162,29 @@ pub fn run() {
                 "Initialized resource-aware task scheduler"
             );
 
-            let project_manager = Arc::new(ProjectManager::new(db.clone(), preview_server));
+            let project_manager = Arc::new(ProjectManager::new(db.clone(), preview_server.clone()));
+            let studio_svc = StudioService::with_scheduler(
+                db.clone(),
+                Arc::clone(&task_scheduler),
+                preview_server.clone(),
+            );
+            tauri::async_runtime::block_on(studio_svc.register_handlers());
+            let export_svc = ExportService::new(
+                db.clone(),
+                Arc::clone(&task_scheduler),
+                Arc::clone(&studio_svc),
+                preview_server.clone(),
+            );
+            tauri::async_runtime::block_on(export_svc.register_handlers());
+            let pipeline_svc = PipelineService::new(
+                db.clone(),
+                Arc::clone(&task_scheduler),
+                Arc::clone(&worker),
+                Arc::clone(&localization_svc),
+                Arc::clone(&studio_svc),
+                preview_server,
+            );
+            tauri::async_runtime::block_on(pipeline_svc.register_handlers());
             let pm_init = Arc::clone(&project_manager);
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = pm_init.register_existing_assets().await {
@@ -172,6 +197,9 @@ pub fn run() {
             app.manage(task_scheduler);
             app.manage(transcription_svc);
             app.manage(localization_svc);
+            app.manage(studio_svc);
+            app.manage(export_svc);
+            app.manage(pipeline_svc);
 
             tauri::async_runtime::spawn(async move {
                 info!("Starting persistent Python AI worker");
@@ -230,6 +258,26 @@ pub fn run() {
             commands::localization::synthesize_project_tts,
             commands::localization::synthesize_segment_tts,
             commands::localization::get_segment_audio_urls,
+            commands::studio::update_segment_sync,
+            commands::studio::sync_segment_preview,
+            commands::studio::get_audio_mix_state,
+            commands::studio::build_project_audio_mix,
+            commands::studio::separate_project_audio,
+            commands::studio::list_subtitle_styles,
+            commands::studio::upsert_subtitle_style,
+            commands::studio::list_subtitles,
+            commands::studio::sync_subtitles_from_segments,
+            commands::studio::upsert_subtitle_cue,
+            commands::studio::delete_subtitle_cue,
+            commands::studio::export_subtitles,
+            commands::export::start_video_export,
+            commands::export::list_project_exports,
+            commands::export::revalidate_export,
+            commands::export::delete_export_record,
+            commands::pipeline::start_auto_dub_pipeline,
+            commands::pipeline::get_auto_dub_status,
+            commands::pipeline::resume_auto_dub_pipeline,
+            commands::pipeline::cancel_auto_dub_pipeline,
         ])
         .build(tauri::generate_context!())
         .expect("error while building XakuStudio Tauri application")

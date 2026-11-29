@@ -276,3 +276,180 @@ export interface VoicePreviewResult {
   duration_ms: number;
   voice_id: string;
 }
+
+export interface AudioMixConfig {
+  original_mode: "duck" | "mute" | "blend";
+  original_gain_db: number;
+  duck_level_db: number;
+  dialogue_gain_db: number;
+  normalize_loudness: boolean;
+  use_separated_bgm?: boolean;
+}
+
+export interface SyncedSegmentAudioResult {
+  segment_id: string;
+  effective_tempo: number;
+  synced_url: string;
+  synced_duration_ms: number;
+  has_rubberband: boolean;
+}
+
+export interface AudioMixResult {
+  dialogue_bus_url: string;
+  dubbed_mix_url: string;
+  dubbed_waveform_peaks: number[];
+  synced_segment_count: number;
+  effective_tempos: Record<string, number>;
+  synced_segment_urls: Record<string, string>;
+  config: AudioMixConfig;
+  has_rubberband: boolean;
+  used_bgm_stem: boolean;
+}
+
+export interface AudioMixState {
+  dialogue_bus_url: string | null;
+  dubbed_mix_url: string | null;
+  bgm_stem_url: string | null;
+  vocals_stem_url: string | null;
+  dubbed_waveform_peaks: number[] | null;
+  bgm_waveform_peaks: number[] | null;
+  synced_segment_urls: Record<string, string>;
+  subtitle_vtt_url: string | null;
+  config: AudioMixConfig;
+  has_rubberband: boolean;
+  has_separated_stems: boolean;
+}
+
+export interface SubtitleStyleRecord {
+  id: string;
+  project_id: string | null;
+  name: string;
+  font_family: string;
+  font_size: number;
+  font_weight: number;
+  text_color: string;
+  outline_color: string;
+  outline_width: number;
+  shadow_color: string;
+  shadow_depth: number;
+  bg_opacity: number;
+  alignment: number;
+  margin_v: number;
+  is_default: number;
+}
+
+export interface SubtitleRecord {
+  id: string;
+  project_id: string;
+  segment_id: string | null;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  style_id: string | null;
+  position_override_json: string | null;
+}
+
+export interface SubtitleExportResult {
+  format: string;
+  file_path: string;
+  preview_url: string;
+  cue_count: number;
+  content: string;
+}
+
+export interface VideoExportConfig {
+  encoder: "auto" | "libx264" | "h264_nvenc";
+  quality_preset: "fast" | "balanced" | "high";
+  subtitle_mode: "burn_in" | "soft_track" | "both" | "none";
+  audio_source: "dubbed_mix" | "dialogue_bus" | "original";
+  audio_bitrate_kbps: number;
+  style_id: string | null;
+  mask_bottom_subtitle_bar: boolean;
+  mask_height_pct: number;
+  output_filename: string | null;
+}
+
+export interface QaCheckItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  severity: string;
+  detail: string;
+}
+
+export interface AudioQaMetrics {
+  mean_volume_db: number | null;
+  max_volume_db: number | null;
+  silence_segments: number;
+  total_silence_ms: number;
+  is_clipping: boolean;
+  is_effectively_silent: boolean;
+}
+
+export interface ExportQaReport {
+  passed: boolean;
+  file_exists: boolean;
+  file_size_bytes: number;
+  duration_ms: number | null;
+  source_duration_ms: number;
+  duration_delta_ms: number | null;
+  video_codec: string | null;
+  width: number | null;
+  height: number | null;
+  audio_codec: string | null;
+  audio_sample_rate: number | null;
+  subtitle_stream_count: number;
+  subtitle_overlap_count: number;
+  encoder_used: string;
+  audio_metrics: AudioQaMetrics | null;
+  checks: QaCheckItem[];
+  error_message: string | null;
+}
+
+export interface ExportRecord {
+  id: string;
+  project_id: string;
+  output_path: string;
+  format: string;
+  config_json: string;
+  qa_report_json: string;
+  status: string;
+  file_size_bytes: number | null;
+  duration_ms: number | null;
+  created_at: string;
+}
+
+export interface ExportHistoryItem {
+  record: ExportRecord;
+  qa_report: ExportQaReport | null;
+  preview_url: string | null;
+}
+
+export interface ExportStartResult {
+  export: ExportRecord;
+  task: TaskRecord;
+}
+
+export interface AutoDubConfig {
+  model_size: string;
+  include_diarization: boolean;
+  scene_context: string;
+  translation_model: string;
+  audio_mix: AudioMixConfig;
+  auto_export: boolean;
+  export_config: VideoExportConfig;
+  separate_audio?: boolean;
+}
+
+export interface AutoDubRunStatus {
+  pipeline_run_id: string | null;
+  project_id: string;
+  overall_status: string;
+  overall_progress: number;
+  completed_steps: number;
+  total_steps: number;
+  can_resume: boolean;
+  tasks: TaskRecord[];
+  latest_export_id: string | null;
+  latest_export_status: string | null;
+}
