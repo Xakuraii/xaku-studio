@@ -43,6 +43,25 @@ jobs:
           uv run ruff check engine/python
           uv run pytest -v
 
+      - name: Validate PowerShell scripts & docs naming
+        shell: pwsh
+        run: |
+          $errors = $null
+          foreach ($psFile in Get-ChildItem scripts -Filter *.ps1) {
+            [void][System.Management.Automation.Language.Parser]::ParseFile($psFile.FullName, [ref]$null, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_ }
+              exit 1
+            }
+          }
+          foreach ($doc in Get-ChildItem docs -Recurse -Filter *.md) {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($doc.Name)
+            if ($stem -cne $stem.ToUpperInvariant()) {
+              Write-Error "Docs filename must be UPPERCASE: $($doc.FullName)"
+              exit 1
+            }
+          }
+
   rust-core:
     runs-on: windows-latest
     env:
@@ -63,7 +82,9 @@ jobs:
           workspaces: apps/desktop/src-tauri
           cache-on-failure: true
 
-      - name: Compile Rust targets & run unit tests
+      - name: Compile Rust targets & run non-external tests
         run: |
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --no-run
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --test transcription_integration
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --test localization_integration
