@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/XakuStudio.svg" />
     <title>XakuStudio — Chinese to Khmer AI Video Localization Studio</title>
     <meta
       name="description"
@@ -16,6 +17,16 @@
     />
   </head>
   <body class="bg-background text-foreground antialiased">
+    <script>
+      try {
+        var saved = localStorage.getItem("xakustudio-web-theme");
+        if (saved === "light") {
+          document.documentElement.classList.remove("dark");
+        } else if (saved === "dark") {
+          document.documentElement.classList.add("dark");
+        }
+      } catch (e) {}
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

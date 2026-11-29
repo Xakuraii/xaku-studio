@@ -16,7 +16,12 @@ describe("XakuStudio workstation shell", () => {
   it("renders workstation dashboard, navigates across Stage 6 views, and switches themes", () => {
     render(<App />);
 
-    expect(screen.getByText("XakuStudio")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === "DIV" && node?.textContent === "XakuStudio"
+      )
+    ).toBeInTheDocument();
     expect(screen.getByText("Workstation Foundation")).toBeInTheDocument();
     expect(screen.getByText("FFmpeg Engine")).toBeInTheDocument();
 

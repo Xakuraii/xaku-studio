@@ -9,10 +9,10 @@ import {
   Layers,
   Menu,
   ShieldCheck,
-  Sliders,
   Terminal,
   X,
 } from "lucide-react";
+import { AnimatedThemeToggler } from "@/components/AnimatedThemeToggler";
 
 const RELEASES_URL = "https://github.com/Xakuraii/xaku-studio/releases/latest";
 const ALL_RELEASES_URL = "https://github.com/Xakuraii/xaku-studio/releases";
@@ -168,16 +168,20 @@ export function App() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 border-b border-border/85 bg-background/95 backdrop-blur-xs">
+      <header className="sticky top-0 z-40 border-b border-border bg-background/95">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-5 lg:px-8">
           <a
             href="#top"
             className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-foreground"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-elevated text-primary">
-              <Sliders className="h-4 w-4" />
+            <img
+              src="/XakuStudio.svg"
+              alt="XakuStudio logo"
+              className="h-9 w-9 shrink-0 rounded-[22.5%] object-contain"
+            />
+            <span>
+              Xaku<span className="text-primary">Studio</span>
             </span>
-            <span>XakuStudio</span>
           </a>
 
           <nav
@@ -207,15 +211,21 @@ export function App() {
             </a>
           </nav>
 
-          <div className="hidden items-center gap-4 md:flex">
+          <div className="hidden items-center gap-3 md:flex">
             <a
               href={GITHUB_URL}
               target="_blank"
               rel="noreferrer noopener"
-              className="text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+              className="px-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
             >
               GitHub
             </a>
+            <AnimatedThemeToggler
+              variant="circle"
+              duration={420}
+              aria-label="Toggle color theme"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground transition-colors hover:bg-surface-elevated hover:text-foreground cursor-pointer"
+            />
             <a
               href="#download"
               className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
@@ -225,18 +235,26 @@ export function App() {
             </a>
           </div>
 
-          <button
-            type="button"
-            aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground hover:text-foreground md:hidden cursor-pointer"
-          >
-            {mobileMenuOpen ? (
-              <X className="h-4 w-4" />
-            ) : (
-              <Menu className="h-4 w-4" />
-            )}
-          </button>
+          <div className="flex items-center gap-2 md:hidden">
+            <AnimatedThemeToggler
+              variant="circle"
+              duration={420}
+              aria-label="Toggle color theme"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground hover:text-foreground cursor-pointer"
+            />
+            <button
+              type="button"
+              aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              {mobileMenuOpen ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <Menu className="h-4 w-4" />
+              )}
+            </button>
+          </div>
         </div>
 
         {mobileMenuOpen && (
@@ -436,7 +454,7 @@ export function App() {
                             {BGM_WAVE.map((amp, i) => (
                               <div
                                 key={i}
-                                className="flex-1 rounded-xs bg-slate-500/75"
+                                className="flex-1 rounded-xs bg-slate-400 dark:bg-slate-500/75"
                                 style={{ height: `${amp}%` }}
                               />
                             ))}
@@ -829,8 +847,15 @@ export function App() {
       {/* Footer */}
       <footer className="border-t border-border bg-background py-8">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 text-xs text-muted-foreground lg:px-8">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-foreground">XakuStudio</span>
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/XakuStudio.svg"
+              alt="XakuStudio"
+              className="h-6 w-6 shrink-0 rounded-[22.5%] object-contain"
+            />
+            <span className="font-semibold text-foreground">
+              Xaku<span className="text-primary">Studio</span>
+            </span>
             <span>·</span>
             <span>Local-First AI Video Localization Studio</span>
           </div>

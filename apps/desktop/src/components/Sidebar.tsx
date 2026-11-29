@@ -1,18 +1,16 @@
 import {
-  Activity,
   Captions,
   Cpu,
   Film,
   FolderKanban,
   Home,
-  Moon,
   Settings,
   Sliders,
   Sparkles,
-  Sun,
   Users,
   X,
 } from "lucide-react";
+import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { cn } from "@/lib/utils";
 import { useAppStore, type NavSection } from "@/stores/appStore";
 
@@ -75,7 +73,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
   const activeSection = useAppStore((s) => s.activeSection);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const theme = useAppStore((s) => s.theme);
-  const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const setTheme = useAppStore((s) => s.setTheme);
 
   const handleSelect = (section: NavSection) => {
     setActiveSection(section);
@@ -102,12 +100,14 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
       >
         <div className="flex h-14 items-center justify-between border-b border-border px-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-primary/30 bg-primary/12 text-primary">
-              <Activity className="h-4 w-4" />
-            </div>
+            <img
+              src="/XakuStudio.svg"
+              alt="XakuStudio logo"
+              className="h-9 w-9 shrink-0 rounded-[22.5%] object-contain"
+            />
             <div className="min-w-0">
-              <div className="truncate text-sm font-semibold tracking-tight">
-                XakuStudio
+              <div className="truncate text-sm font-semibold tracking-tight text-foreground">
+                Xaku<span className="text-primary">Studio</span>
               </div>
               <div className="truncate text-[11px] text-muted-foreground">
                 Video Localization
@@ -164,27 +164,18 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
         </nav>
 
         <div className="flex items-center justify-between border-t border-border px-3.5 py-3">
-          <button
-            type="button"
-            onClick={toggleTheme}
+          <AnimatedThemeToggler
+            variant="circle"
+            duration={420}
+            theme={theme}
+            onThemeChange={setTheme}
+            showLabel
             aria-label="Toggle color theme"
             title={
               theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
             }
             className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-          >
-            {theme === "dark" ? (
-              <>
-                <Sun className="h-3.5 w-3.5" />
-                <span>Dark</span>
-              </>
-            ) : (
-              <>
-                <Moon className="h-3.5 w-3.5" />
-                <span>Light</span>
-              </>
-            )}
-          </button>
+          />
           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
             v0.1.0
           </span>

@@ -58,3 +58,37 @@ body,
   scrollbar-width: thin;
   scrollbar-color: var(--border-color) transparent;
 }
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+html[data-magicui-theme-vt="active"]::view-transition-group(root) {
+  animation-duration: var(--magicui-theme-toggle-vt-duration, 400ms);
+}
+
+html[data-magicui-theme-vt="active"]::view-transition-new(root) {
+  clip-path: var(--magicui-theme-vt-clip-from);
+}
+
+html[data-magicui-theme-vt="active"],
+html[data-magicui-theme-vt="active"] * {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-magicui-theme-vt="active"]::view-transition-group(root),
+  html[data-magicui-theme-vt="active"]::view-transition-new(root) {
+    animation-duration: 1ms !important;
+  }
+}
