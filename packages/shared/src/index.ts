@@ -423,3 +423,26 @@ export interface ExportStartResult {
   export: ExportRecord;
   task: TaskRecord;
 }
+
+export interface AutoDubConfig {
+  model_size: string;
+  include_diarization: boolean;
+  scene_context: string;
+  translation_model: string;
+  audio_mix: AudioMixConfig;
+  auto_export: boolean;
+  export_config: VideoExportConfig;
+}
+
+export interface AutoDubRunStatus {
+  pipeline_run_id: string | null;
+  project_id: string;
+  overall_status: string;
+  overall_progress: number;
+  completed_steps: number;
+  total_steps: number;
+  can_resume: boolean;
+  tasks: TaskRecord[];
+  latest_export_id: string | null;
+  latest_export_status: string | null;
+}

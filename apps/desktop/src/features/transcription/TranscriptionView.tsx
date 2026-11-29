@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { OneClickPipelinePanel } from "@/features/transcription/OneClickPipelinePanel";
 import { TranslationPanel } from "@/features/translation/TranslationPanel";
 import {
   createSpeaker,
@@ -374,6 +375,11 @@ export function TranscriptionView() {
           </CardContent>
         </Card>
       )}
+
+      <OneClickPipelinePanel
+        projectId={activeProjectId}
+        hfMissing={Boolean(hfMissing)}
+      />
 
       {runTasks.length > 0 && (
         <Card>

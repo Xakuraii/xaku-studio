@@ -4,6 +4,8 @@ import type {
   AudioMixConfig,
   AudioMixResult,
   AudioMixState,
+  AutoDubConfig,
+  AutoDubRunStatus,
   DialogueSegmentRecord,
   DownloadRecord,
   ExportHistoryItem,
@@ -518,6 +520,42 @@ export async function deleteExportRecord(
   deleteFile: boolean
 ): Promise<void> {
   return invoke<void>("delete_export_record", { exportId, deleteFile });
+}
+
+export async function startAutoDubPipeline(
+  projectId: string,
+  config: AutoDubConfig
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("start_auto_dub_pipeline", {
+    projectId,
+    config,
+  });
+}
+
+export async function getAutoDubStatus(
+  projectId: string
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("get_auto_dub_status", { projectId });
+}
+
+export async function resumeAutoDubPipeline(
+  projectId: string,
+  runId?: string
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("resume_auto_dub_pipeline", {
+    projectId,
+    runId: runId ?? null,
+  });
+}
+
+export async function cancelAutoDubPipeline(
+  projectId: string,
+  runId?: string
+): Promise<AutoDubRunStatus> {
+  return invoke<AutoDubRunStatus>("cancel_auto_dub_pipeline", {
+    projectId,
+    runId: runId ?? null,
+  });
 }
 
 export async function subscribeSchedulerEvents(

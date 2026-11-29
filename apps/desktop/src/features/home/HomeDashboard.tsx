@@ -58,9 +58,9 @@ export function HomeDashboard() {
             Workstation Foundation
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Chinese → Khmer AI video localization engine. Stage 2 adds SQLite
-            persistence, non-destructive project management, and FFmpeg media
-            inspection & preview.
+            Local-first Chinese → Khmer AI video localization workstation with
+            resumable One-Click Auto-Dubbing, waveform timeline, Khmer Subtitle
+            Studio, and MP4 Export &amp; QA.
           </p>
         </div>
 

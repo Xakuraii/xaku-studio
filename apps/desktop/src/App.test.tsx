@@ -22,6 +22,9 @@ describe("XakuStudio workstation shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Auto-Dubbing$/i }));
     expect(screen.getByText("Transcription & Speakers")).toBeInTheDocument();
+    expect(
+      screen.getByText("One-Click Auto-Dubbing Pipeline")
+    ).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: /Translation & Glossary/i })
