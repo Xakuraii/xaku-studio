@@ -23,18 +23,27 @@ XakuStudio converts videos from one spoken language into another—prioritizing 
 
 ```powershell
 # 1. Sync Python 3.12.10 virtual environment
-uv sync
+uv sync --locked --python 3.12.10
 
 # 2. Install JS dependencies
 npm install
 
-# 3. Run tests
-uv run pytest
+# 3. Launch all servers together (Vite + Tauri Rust + Python AI Worker)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1
+
+# 4. Run tests
+npm run typecheck
 npm test
+uv run pytest -v
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
 ## Documentation
 
-- [Worker Protocol Specification](docs/worker-protocol.md)
+- [Documentation Index](docs/README.md)
+- [System Architecture](docs/architecture/SYSTEM_ARCHITECTURE.md)
+- [Worker Protocol Specification](docs/architecture/WORKER_PROTOCOL.md)
+- [Development Setup](docs/guides/DEVELOPMENT_SETUP.md)
+- [Packaging & Release Guide](docs/release/PACKAGING_AND_RELEASE.md)
+- [Third-Party Licenses](docs/release/THIRD_PARTY_LICENSES.md)
 - [Engineering Guidelines](AGENTS.md)
