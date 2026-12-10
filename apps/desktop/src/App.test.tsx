@@ -26,9 +26,9 @@ describe("XakuStudio workstation shell", () => {
     expect(screen.getByText("FFmpeg Engine")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Auto-Dubbing$/i }));
-    expect(screen.getByText("Transcription & Speakers")).toBeInTheDocument();
+    expect(screen.getByText("Auto-dubbing studio")).toBeInTheDocument();
     expect(
-      screen.getByText("One-Click Auto-Dubbing Pipeline")
+      screen.getByText("Dubbing setup")
     ).toBeInTheDocument();
 
     fireEvent.click(

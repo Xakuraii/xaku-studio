@@ -89,7 +89,7 @@ const WORKFLOW_STAGES = [
     specs: [
       "Glossary consistency for recurring cast & drama terminology",
       "Rate & pitch delta auditioning per character profile",
-      "Segment-level or batch dialogue regeneration",
+      "Dub saved translations with existing timing and speaker assignments",
     ],
   },
   {

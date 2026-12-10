@@ -431,6 +431,7 @@ export interface ExportStartResult {
 }
 
 export interface AutoDubConfig {
+  use_saved_translations?: boolean;
   model_size: string;
   include_diarization: boolean;
   scene_context: string;

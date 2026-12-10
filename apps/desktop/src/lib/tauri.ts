@@ -568,6 +568,11 @@ export async function cancelAutoDubPipeline(
   });
 }
 
+export function subscribeTaskUpdates(onUpdate: (task: TaskRecord) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return Promise.resolve(() => {});
+  return listen<TaskRecord>("scheduler:task-updated", (event) => onUpdate(event.payload));
+}
+
 export async function subscribeSchedulerEvents(
   onTaskUpdated: (task: TaskRecord) => void,
   onDownloadUpdated: (download: DownloadRecord) => void
@@ -575,9 +580,7 @@ export async function subscribeSchedulerEvents(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  const u1 = await listen<TaskRecord>("scheduler:task-updated", (e) => {
-    onTaskUpdated(e.payload);
-  });
+  const u1 = await subscribeTaskUpdates(onTaskUpdated);
   const u2 = await listen<DownloadRecord>("download:updated", (e) => {
     onDownloadUpdated(e.payload);
   });

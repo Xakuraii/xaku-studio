@@ -723,6 +723,18 @@ impl AppDatabase {
         Ok(count > 0)
     }
 
+    pub async fn latest_auto_dub_run_id(&self, project_id: &str) -> Result<Option<String>, String> {
+        sqlx::query_scalar(
+            "SELECT pipeline_run_id FROM tasks WHERE project_id = ?1
+             AND task_type = 'pipeline.mix_and_subtitles' AND pipeline_run_id IS NOT NULL
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("Failed to find the latest auto-dubbing run: {e}"))
+    }
+
     pub async fn list_latest_run_tasks(&self, project_id: &str) -> Result<Vec<TaskRecord>, String> {
         let latest_run: Option<String> = sqlx::query_scalar(
             r#"
