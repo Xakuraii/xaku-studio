@@ -366,9 +366,18 @@ impl TaskScheduler {
 
         let outcome: Result<Value, (String, String)> = if let Some(handler) = native_handler {
             let fut = handler(task.clone());
+            tokio::pin!(fut);
             tokio::select! {
-                res = fut => res,
-                _ = token.cancelled() => Err(("Cancelled".to_string(), "Task cancelled by user".to_string())),
+                res = &mut fut => res,
+                _ = token.cancelled() => {
+                    if matches!(task.task_type.as_str(), "pipeline.translate" | "pipeline.synthesize_tts") {
+                        let response = self.worker.call("task.cancel", json!({ "task_id": task.id })).await;
+                        if response.ok().and_then(|v| v["found"].as_bool()) != Some(false) {
+                            let _ = fut.await;
+                        }
+                    }
+                    Err(("Cancelled".to_string(), "Task cancelled by user".to_string()))
+                },
             }
         } else if mode == "local_sleep" {
             let duration_ms = input.get("duration_ms").and_then(Value::as_u64).unwrap_or(100);
@@ -445,7 +454,10 @@ impl TaskScheduler {
                     }
                 },
                 _ = token.cancelled() => {
-                    let _ = self.worker.call("task.cancel", json!({ "task_id": task.id })).await;
+                    let response = self.worker.call("task.cancel", json!({ "task_id": task.id })).await;
+                    if response.ok().and_then(|v| v["found"].as_bool()) != Some(false) {
+                        let _ = worker_fut.await;
+                    }
                     Err(("Cancelled".to_string(), "Task cancelled by user".to_string()))
                 }
             }

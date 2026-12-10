@@ -639,6 +639,7 @@ impl PipelineService {
             .map_err(|e| ("IoError".to_string(), format!("Failed to create dialogue dir: {e}")))?;
 
         let mut items = Vec::new();
+        let synthesis_id = Uuid::new_v4();
         for seg in &segments {
             if seg.translated_text.trim().is_empty() {
                 continue;
@@ -658,7 +659,7 @@ impl PipelineService {
                 serde_json::from_str(&sp.voice_settings_json).unwrap_or_else(|_| json!({}));
             let speed_ratio = settings.get("speed_ratio").and_then(Value::as_f64).unwrap_or(1.0);
             let pitch_hz_delta = settings.get("pitch_hz_delta").and_then(Value::as_i64).unwrap_or(0);
-            let out_wav = dialogue_dir.join(format!("{}.wav", seg.id));
+            let out_wav = dialogue_dir.join(format!("{}_{synthesis_id}.wav", seg.id));
             items.push(json!({
                 "segment_id": seg.id,
                 "text": seg.translated_text,

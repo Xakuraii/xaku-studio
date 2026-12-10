@@ -159,7 +159,7 @@ export function OneClickPipelinePanel({
     mutationFn: () =>
       cancelAutoDubPipeline(projectId!, runStatus?.pipeline_run_id ?? undefined),
     onSuccess: (st) => {
-      setFeedback("Cancelled active auto-dubbing pipeline run.");
+      setFeedback("Cancellation requested. Waiting for active processing to stop.");
       queryClient.setQueryData(["pipeline", "status", st.project_id], st);
     },
     onError: (e: unknown) => {
