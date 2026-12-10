@@ -101,16 +101,11 @@ export function SubtitleStudioView() {
 
   const cues = useMemo(() => cuesQuery.data ?? [], [cuesQuery.data]);
 
-  useEffect(() => {
-    if (!selectedCueId && cues.length > 0) {
-      setSelectedCueId(cues[0].id);
-    }
-  }, [cues, selectedCueId]);
-
-  const previewText = useMemo(() => {
-    const active = cues.find((c) => c.id === selectedCueId) ?? cues[0];
-    return active?.text || "សួស្តី! នេះជាការសាកល្បងអក្សរខ្មែរ។";
-  }, [cues, selectedCueId]);
+  const [cueDrafts, setCueDrafts] = useState<Record<string, SubtitleRecord>>({});
+  const selectedCue = cues.find((cue) => cue.id === selectedCueId) ?? cues[0];
+  const previewText = selectedCue
+    ? (cueDrafts[selectedCue.id] ?? selectedCue).text
+    : "សួស្តី! នេះជាការសាកល្បងអក្សរខ្មែរ។";
 
   const syncCuesMutation = useMutation({
     mutationFn: () =>
@@ -157,11 +152,19 @@ export function SubtitleStudioView() {
         text: cue.text,
         styleId: cue.style_id ?? styleDraft.id,
       }),
-    onSuccess: () => {
+    onSuccess: async (saved, submitted) => {
       setFeedback("Saved subtitle cue.");
-      queryClient.invalidateQueries({
-        queryKey: ["subtitles", "list", activeProjectId],
+      const key = ["subtitles", "list", saved.project_id];
+      queryClient.setQueryData<SubtitleRecord[]>(key, (list) =>
+        list?.map((cue) => cue.id === saved.id ? saved : cue)
+      );
+      setCueDrafts((drafts) => {
+        if (drafts[saved.id] !== submitted) return drafts;
+        const next = { ...drafts };
+        delete next[saved.id];
+        return next;
       });
+      await queryClient.invalidateQueries({ queryKey: key });
     },
     onError: (e: unknown) => {
       setFeedback(e instanceof Error ? e.message : String(e));
@@ -217,19 +220,6 @@ export function SubtitleStudioView() {
       setFeedback(e instanceof Error ? e.message : String(e));
     },
   });
-
-  const [cueDrafts, setCueDrafts] = useState<Record<string, SubtitleRecord>>({});
-  useEffect(() => {
-    if (cues.length === 0) {
-      setCueDrafts((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-      return;
-    }
-    const map: Record<string, SubtitleRecord> = {};
-    cues.forEach((c) => {
-      map[c.id] = c;
-    });
-    setCueDrafts(map);
-  }, [cues]);
 
   return (
     <div className="space-y-6">
@@ -559,8 +549,9 @@ export function SubtitleStudioView() {
                   <div
                     key={cue.id}
                     onClick={() => setSelectedCueId(cue.id)}
+                    onFocus={() => setSelectedCueId(cue.id)}
                     className={`grid grid-cols-1 gap-2 rounded-md border p-2.5 text-xs md:grid-cols-12 items-center ${
-                      selectedCueId === cue.id
+                      selectedCue?.id === cue.id
                         ? "border-primary bg-primary/5"
                         : "border-border bg-surface"
                     }`}
@@ -608,6 +599,7 @@ export function SubtitleStudioView() {
                       <input
                         type="text"
                         className="w-full rounded border border-border bg-background px-2.5 py-1 text-sm text-foreground"
+                        aria-label={`Cue ${idx + 1} text`}
                         value={draft.text}
                         onChange={(e) =>
                           setCueDrafts((m) => ({
@@ -625,6 +617,7 @@ export function SubtitleStudioView() {
                         size="icon"
                         variant="ghost"
                         aria-label="Save cue"
+                        disabled={saveCueMutation.isPending || !cueDrafts[cue.id]}
                         onClick={(e) => {
                           e.stopPropagation();
                           saveCueMutation.mutate(draft);
