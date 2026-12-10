@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use xakustudio_lib::core::projects::ProjectManager;
 use xakustudio_lib::database::AppDatabase;
-use xakustudio_lib::media::ffmpeg::probe_media_engine;
+use xakustudio_lib::media::ffmpeg::{compute_wav_waveform_peaks, probe_media_engine};
 use xakustudio_lib::media::preview_server::MediaPreviewServer;
 
 struct TempDirGuard(PathBuf);
@@ -16,6 +16,27 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn waveform_spans_read_blocks_and_preserves_shared_bucket_boundaries() {
+    let root = TempDirGuard(std::env::temp_dir().join(Uuid::new_v4().to_string()));
+    std::fs::create_dir(&root.0).unwrap();
+    let wav_path = root.0.join("peaks.wav");
+    let mut pcm = vec![0_i16; 40_001];
+    pcm[0] = 8192;
+    pcm[20_000] = i16::MIN;
+    pcm[40_000] = 16384;
+    let data_size = pcm.len() as u32 * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((46 + data_size).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0");
+    wav.extend(b"JUNK\x01\0\0\0x\0data");
+    wav.extend(data_size.to_le_bytes());
+    wav.extend(pcm.into_iter().flat_map(i16::to_le_bytes));
+    std::fs::write(&wav_path, wav).unwrap();
+    assert_eq!(compute_wav_waveform_peaks(&wav_path, 2).unwrap(), [1.0, 1.0]);
+    assert_eq!(compute_wav_waveform_peaks(&wav_path, 3).unwrap(), [0.25, 1.0, 0.5]);
 }
 
 async fn create_synthetic_mp4(mp4_path: &PathBuf, srt_path: &PathBuf) {
