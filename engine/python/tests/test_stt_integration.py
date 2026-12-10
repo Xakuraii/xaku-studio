@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -61,6 +64,16 @@ def test_real_faster_whisper_tiny_transcription(tmp_path: Path) -> None:
     )
     try:
         assert proc.stdin is not None and proc.stdout is not None
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def read_output() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
         req = {
             "jsonrpc": "2.0",
             "id": "stt-real",
@@ -82,9 +95,13 @@ def test_real_faster_whisper_tiny_transcription(tmp_path: Path) -> None:
         proc.stdin.flush()
 
         resp = None
+        deadline = time.monotonic() + 120
         while True:
-            line = proc.stdout.readline()
-            assert line, "Worker closed stdout before finishing transcription"
+            try:
+                line = lines.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                pytest.fail("Worker did not finish transcription within 120 seconds")
+            assert line is not None, "Worker closed stdout before finishing transcription"
             msg = json.loads(line)
             if msg.get("id") == "stt-real":
                 resp = msg
@@ -108,3 +125,5 @@ def test_real_faster_whisper_tiny_transcription(tmp_path: Path) -> None:
     finally:
         if proc.poll() is None:
             proc.kill()
+        proc.wait(timeout=10)
+        reader.join(timeout=10)
