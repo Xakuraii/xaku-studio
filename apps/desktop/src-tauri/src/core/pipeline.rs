@@ -10,7 +10,7 @@ use crate::core::localization::{LocalizationService, VoicePreset};
 use crate::core::projects::{non_destructive_target_path, sanitize_folder_name};
 use crate::core::studio::StudioService;
 use crate::core::transcription::preset_to_whisper_model;
-use crate::database::{AppDatabase, ExportRecord, SpeakerRecord, TaskRecord};
+use crate::database::{AppDatabase, DialogueSegmentRecord, ExportRecord, ProjectRecord, SpeakerRecord, TaskRecord};
 use crate::media::ffmpeg::{AudioMixConfig, VideoExportConfig};
 use crate::media::preview_server::MediaPreviewServer;
 use crate::resources::credentials::CredentialStore;
@@ -19,6 +19,8 @@ use crate::worker::WorkerManager;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutoDubConfig {
+    #[serde(default)]
+    pub use_saved_translations: bool,
     pub model_size: String,
     pub include_diarization: bool,
     pub scene_context: String,
@@ -33,6 +35,7 @@ pub struct AutoDubConfig {
 impl Default for AutoDubConfig {
     fn default() -> Self {
         Self {
+            use_saved_translations: false,
             model_size: "auto".to_string(),
             include_diarization: true,
             scene_context: String::new(),
@@ -170,137 +173,26 @@ impl PipelineService {
         }
 
         let run_id = Uuid::new_v4().to_string();
-        let transcripts_dir = Path::new(&project.root_path).join("generated/transcripts");
-        let translations_dir = Path::new(&project.root_path).join("generated/translations");
-        tokio::fs::create_dir_all(&transcripts_dir)
-            .await
-            .map_err(|e| format!("Failed to create generated/transcripts dir: {e}"))?;
-        tokio::fs::create_dir_all(&translations_dir)
-            .await
-            .map_err(|e| format!("Failed to create generated/translations dir: {e}"))?;
-
-        let stt_path = transcripts_dir.join(format!("{run_id}_stt.json"));
-        let diar_path = transcripts_dir.join(format!("{run_id}_diarization.json"));
-        let voice_path = transcripts_dir.join(format!("{run_id}_voice.json"));
-        let trans_path = translations_dir.join(format!("{run_id}_translation.json"));
-
-        let model_size = Some(config.model_size.as_str())
-            .filter(|s| !s.trim().is_empty() && *s != "auto")
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| preset_to_whisper_model(&project.preset).to_string());
-
-        let stt_id = Uuid::new_v4().to_string();
-        let persist_stt_id = Uuid::new_v4().to_string();
-        let mut nodes = vec![
-            NewTaskSpec {
-                id: stt_id.clone(),
-                task_type: "stt.transcribe".to_string(),
-                resource_class: ResourceClass::GpuHeavy,
-                input_json: json!({
-                    "audio_path": ai_audio.file_path,
-                    "output_path": stt_path.to_string_lossy(),
-                    "language": project.source_lang,
-                    "model_size": model_size,
-                    "device": "auto",
-                    "unload_after": true,
-                }),
-                depends_on: vec![],
-                max_retries: 1,
-            },
-            NewTaskSpec {
-                id: persist_stt_id.clone(),
-                task_type: "transcript.persist".to_string(),
-                resource_class: ResourceClass::CpuLight,
-                input_json: json!({
-                    "project_id": project.id,
-                    "stt_path": stt_path.to_string_lossy(),
-                }),
-                depends_on: vec![stt_id],
-                max_retries: 0,
-            },
-        ];
-
-        let speakers_ready_id = if config.include_diarization {
-            let diar_id = Uuid::new_v4().to_string();
-            let voice_id = Uuid::new_v4().to_string();
-            let apply_speakers_id = Uuid::new_v4().to_string();
-            nodes.push(NewTaskSpec {
-                id: diar_id.clone(),
-                task_type: "diarization.run".to_string(),
-                resource_class: ResourceClass::GpuHeavy,
-                input_json: json!({
-                    "audio_path": ai_audio.file_path,
-                    "output_path": diar_path.to_string_lossy(),
-                    "device": "auto",
-                    "credential_keys": ["HF_TOKEN"],
-                }),
-                depends_on: vec![],
-                max_retries: 0,
-            });
-            nodes.push(NewTaskSpec {
-                id: voice_id.clone(),
-                task_type: "voice.analyze".to_string(),
-                resource_class: ResourceClass::CpuLight,
-                input_json: json!({
-                    "audio_path": ai_audio.file_path,
-                    "diarization_path": diar_path.to_string_lossy(),
-                    "output_path": voice_path.to_string_lossy(),
-                }),
-                depends_on: vec![diar_id],
-                max_retries: 1,
-            });
-            nodes.push(NewTaskSpec {
-                id: apply_speakers_id.clone(),
-                task_type: "speakers.apply".to_string(),
-                resource_class: ResourceClass::CpuLight,
-                input_json: json!({
-                    "project_id": project.id,
-                    "diarization_path": diar_path.to_string_lossy(),
-                    "voice_path": voice_path.to_string_lossy(),
-                }),
-                depends_on: vec![persist_stt_id, voice_id],
-                max_retries: 0,
-            });
-            apply_speakers_id
+        let (mut nodes, dialogue_ready_id) = if config.use_saved_translations {
+            require_translations(&self.db.list_dialogue_segments(project_id).await?)?;
+            let ensure = ensure_speakers_task(project_id, vec![]);
+            let id = ensure.id.clone();
+            (vec![ensure], id)
         } else {
-            let ensure_sp_id = Uuid::new_v4().to_string();
-            nodes.push(NewTaskSpec {
-                id: ensure_sp_id.clone(),
-                task_type: "pipeline.ensure_speakers".to_string(),
-                resource_class: ResourceClass::CpuLight,
-                input_json: json!({ "project_id": project.id }),
-                depends_on: vec![persist_stt_id],
-                max_retries: 0,
-            });
-            ensure_sp_id
+            source_dialogue_tasks(&project, &ai_audio.file_path, &config, &run_id).await?
         };
 
-        let translate_id = Uuid::new_v4().to_string();
         let tts_id = Uuid::new_v4().to_string();
         let mix_sub_id = Uuid::new_v4().to_string();
-
-        nodes.push(NewTaskSpec {
-            id: translate_id.clone(),
-            task_type: "pipeline.translate".to_string(),
-            resource_class: ResourceClass::NetworkIo,
-            input_json: json!({
-                "project_id": project.id,
-                "output_path": trans_path.to_string_lossy(),
-                "scene_context": config.scene_context,
-                "model": config.translation_model,
-            }),
-            depends_on: vec![speakers_ready_id],
-            max_retries: 1,
-        });
-
         nodes.push(NewTaskSpec {
             id: tts_id.clone(),
             task_type: "pipeline.synthesize_tts".to_string(),
             resource_class: ResourceClass::NetworkIo,
             input_json: json!({
                 "project_id": project.id,
+                "use_saved_translations": config.use_saved_translations,
             }),
-            depends_on: vec![translate_id],
+            depends_on: vec![dialogue_ready_id],
             max_retries: 1,
         });
 
@@ -420,15 +312,29 @@ impl PipelineService {
     }
 
     pub async fn get_status(&self, project_id: &str) -> Result<AutoDubRunStatus, String> {
-        let tasks = self.db.list_latest_run_tasks(project_id).await?;
-        let exports = self.db.list_exports(project_id).await?;
-        let latest_export = exports.first();
+        let tasks = match self.db.latest_auto_dub_run_id(project_id).await? {
+            Some(run_id) => self.db.list_run_tasks(&run_id).await?,
+            None => vec![],
+        };
+        let export_id = tasks.iter().find(|task| task.task_type == "export.render")
+            .and_then(|task| serde_json::from_str::<Value>(&task.input_json).ok())
+            .and_then(|input| input["export_id"].as_str().map(str::to_owned));
+        let export = match export_id {
+            Some(id) => self.db.get_export(&id).await?.filter(|item| item.project_id == project_id),
+            None => None,
+        };
         Ok(compute_run_status(
-            project_id,
-            tasks,
-            latest_export.map(|e| e.id.clone()),
-            latest_export.map(|e| e.status.clone()),
+            project_id, tasks, export.as_ref().map(|e| e.id.clone()), export.map(|e| e.status),
         ))
+    }
+
+    async fn current_run(&self, project_id: &str, requested: Option<String>) -> Result<String, String> {
+        let latest = self.db.latest_auto_dub_run_id(project_id).await?
+            .ok_or_else(|| "No auto-dubbing run found for this project".to_string())?;
+        if requested.as_deref().is_some_and(|id| !id.trim().is_empty() && id != latest) {
+            return Err("The selected auto-dubbing run is no longer current".into());
+        }
+        Ok(latest)
     }
 
     pub async fn resume_run(
@@ -436,20 +342,11 @@ impl PipelineService {
         project_id: &str,
         run_id: Option<String>,
     ) -> Result<AutoDubRunStatus, String> {
-        let target_run = match run_id {
-            Some(r) if !r.trim().is_empty() => r,
-            _ => {
-                let latest = self.db.list_latest_run_tasks(project_id).await?;
-                latest
-                    .first()
-                    .and_then(|t| t.pipeline_run_id.clone())
-                    .ok_or_else(|| "No pipeline run found for this project".to_string())?
-            }
-        };
+        let target_run = self.current_run(project_id, run_id).await?;
         if self.db.has_active_project_tasks(project_id).await? {
             return Err("Pipeline already has active running or queued tasks".to_string());
         }
-        let _ = self.scheduler.resume_pipeline_run(&target_run).await?;
+        self.scheduler.resume_pipeline_run(&target_run).await?;
         self.get_status(project_id).await
     }
 
@@ -458,17 +355,8 @@ impl PipelineService {
         project_id: &str,
         run_id: Option<String>,
     ) -> Result<AutoDubRunStatus, String> {
-        let target_run = match run_id {
-            Some(r) if !r.trim().is_empty() => r,
-            _ => {
-                let latest = self.db.list_latest_run_tasks(project_id).await?;
-                latest
-                    .first()
-                    .and_then(|t| t.pipeline_run_id.clone())
-                    .ok_or_else(|| "No pipeline run found for this project".to_string())?
-            }
-        };
-        let _ = self.scheduler.cancel_pipeline_run(&target_run).await?;
+        let target_run = self.current_run(project_id, run_id).await?;
+        self.scheduler.cancel_pipeline_run(&target_run).await?;
         self.get_status(project_id).await
     }
 
@@ -705,6 +593,10 @@ impl PipelineService {
             .await
             .map_err(|e| ("DatabaseError".to_string(), e))?;
 
+        if input.get("use_saved_translations").and_then(Value::as_bool) == Some(true) {
+            require_translations(&segments).map_err(|e| ("IncompleteTranslations".to_string(), e))?;
+        }
+
         let voices = self
             .localization
             .list_tts_voices()
@@ -747,6 +639,7 @@ impl PipelineService {
             .map_err(|e| ("IoError".to_string(), format!("Failed to create dialogue dir: {e}")))?;
 
         let mut items = Vec::new();
+        let synthesis_id = Uuid::new_v4();
         for seg in &segments {
             if seg.translated_text.trim().is_empty() {
                 continue;
@@ -766,7 +659,7 @@ impl PipelineService {
                 serde_json::from_str(&sp.voice_settings_json).unwrap_or_else(|_| json!({}));
             let speed_ratio = settings.get("speed_ratio").and_then(Value::as_f64).unwrap_or(1.0);
             let pitch_hz_delta = settings.get("pitch_hz_delta").and_then(Value::as_i64).unwrap_or(0);
-            let out_wav = dialogue_dir.join(format!("{}.wav", seg.id));
+            let out_wav = dialogue_dir.join(format!("{}_{synthesis_id}.wav", seg.id));
             items.push(json!({
                 "segment_id": seg.id,
                 "text": seg.translated_text,
@@ -882,6 +775,151 @@ impl PipelineService {
             "subtitle_cue_count": cues.len(),
         }))
     }
+}
+
+fn ensure_speakers_task(project_id: &str, depends_on: Vec<String>) -> NewTaskSpec {
+    NewTaskSpec {
+        id: Uuid::new_v4().to_string(),
+        task_type: "pipeline.ensure_speakers".to_string(),
+        resource_class: ResourceClass::CpuLight,
+        input_json: json!({ "project_id": project_id }),
+        depends_on,
+        max_retries: 0,
+    }
+}
+
+fn require_translations(segments: &[DialogueSegmentRecord]) -> Result<(), String> {
+    if segments.is_empty() {
+        return Err("Save a translated dialogue line before dubbing saved translations".into());
+    }
+    let missing = segments.iter().filter(|seg| seg.translated_text.trim().is_empty()).count();
+    if missing > 0 {
+        return Err(format!("Save a translation for each dialogue line ({missing} missing)"));
+    }
+    Ok(())
+}
+
+async fn source_dialogue_tasks(
+    project: &ProjectRecord,
+    audio_path: &str,
+    config: &AutoDubConfig,
+    run_id: &str,
+) -> Result<(Vec<NewTaskSpec>, String), String> {
+    let transcripts_dir = Path::new(&project.root_path).join("generated/transcripts");
+    let translations_dir = Path::new(&project.root_path).join("generated/translations");
+    tokio::fs::create_dir_all(&transcripts_dir)
+        .await
+        .map_err(|e| format!("Failed to create generated/transcripts dir: {e}"))?;
+    tokio::fs::create_dir_all(&translations_dir)
+        .await
+        .map_err(|e| format!("Failed to create generated/translations dir: {e}"))?;
+
+    let stt_path = transcripts_dir.join(format!("{run_id}_stt.json"));
+    let diar_path = transcripts_dir.join(format!("{run_id}_diarization.json"));
+    let voice_path = transcripts_dir.join(format!("{run_id}_voice.json"));
+    let trans_path = translations_dir.join(format!("{run_id}_translation.json"));
+
+    let model_size = Some(config.model_size.as_str())
+        .filter(|s| !s.trim().is_empty() && *s != "auto")
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| preset_to_whisper_model(&project.preset).to_string());
+
+    let stt_id = Uuid::new_v4().to_string();
+    let persist_stt_id = Uuid::new_v4().to_string();
+    let mut nodes = vec![
+        NewTaskSpec {
+            id: stt_id.clone(),
+            task_type: "stt.transcribe".to_string(),
+            resource_class: ResourceClass::GpuHeavy,
+            input_json: json!({
+                "audio_path": audio_path,
+                "output_path": stt_path.to_string_lossy(),
+                "language": project.source_lang,
+                "model_size": model_size,
+                "device": "auto",
+                "unload_after": true,
+            }),
+            depends_on: vec![],
+            max_retries: 1,
+        },
+        NewTaskSpec {
+            id: persist_stt_id.clone(),
+            task_type: "transcript.persist".to_string(),
+            resource_class: ResourceClass::CpuLight,
+            input_json: json!({
+                "project_id": project.id,
+                "stt_path": stt_path.to_string_lossy(),
+            }),
+            depends_on: vec![stt_id],
+            max_retries: 0,
+        },
+    ];
+
+    let speakers_ready_id = if config.include_diarization {
+        let diar_id = Uuid::new_v4().to_string();
+        let voice_id = Uuid::new_v4().to_string();
+        let apply_speakers_id = Uuid::new_v4().to_string();
+        nodes.push(NewTaskSpec {
+            id: diar_id.clone(),
+            task_type: "diarization.run".to_string(),
+            resource_class: ResourceClass::GpuHeavy,
+            input_json: json!({
+                "audio_path": audio_path,
+                "output_path": diar_path.to_string_lossy(),
+                "device": "auto",
+                "credential_keys": ["HF_TOKEN"],
+            }),
+            depends_on: vec![],
+            max_retries: 0,
+        });
+        nodes.push(NewTaskSpec {
+            id: voice_id.clone(),
+            task_type: "voice.analyze".to_string(),
+            resource_class: ResourceClass::CpuLight,
+            input_json: json!({
+                "audio_path": audio_path,
+                "diarization_path": diar_path.to_string_lossy(),
+                "output_path": voice_path.to_string_lossy(),
+            }),
+            depends_on: vec![diar_id],
+            max_retries: 1,
+        });
+        nodes.push(NewTaskSpec {
+            id: apply_speakers_id.clone(),
+            task_type: "speakers.apply".to_string(),
+            resource_class: ResourceClass::CpuLight,
+            input_json: json!({
+                "project_id": project.id,
+                "diarization_path": diar_path.to_string_lossy(),
+                "voice_path": voice_path.to_string_lossy(),
+            }),
+            depends_on: vec![persist_stt_id, voice_id],
+            max_retries: 0,
+        });
+        apply_speakers_id
+    } else {
+        let ensure = ensure_speakers_task(&project.id, vec![persist_stt_id]);
+        let id = ensure.id.clone();
+        nodes.push(ensure);
+        id
+    };
+
+    let translate_id = Uuid::new_v4().to_string();
+
+    nodes.push(NewTaskSpec {
+        id: translate_id.clone(),
+        task_type: "pipeline.translate".to_string(),
+        resource_class: ResourceClass::NetworkIo,
+        input_json: json!({
+            "project_id": project.id,
+            "output_path": trans_path.to_string_lossy(),
+            "scene_context": config.scene_context,
+            "model": config.translation_model,
+        }),
+        depends_on: vec![speakers_ready_id],
+        max_retries: 1,
+    });
+    Ok((nodes, translate_id))
 }
 
 pub fn pick_voice_for_speaker<'a>(

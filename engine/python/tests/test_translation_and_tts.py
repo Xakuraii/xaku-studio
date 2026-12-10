@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from xakustudio.core.errors import (
+    CancelledError,
     MissingCredentialError,
     TaskExecutionError,
     UnsupportedLanguageError,
@@ -19,12 +21,46 @@ from xakustudio.translation.base import TranslationItemInput
 from xakustudio.translation.gemini_provider import (
     GeminiTranslationProvider,
     build_translation_prompts,
+    handle_translate,
 )
 from xakustudio.voices.edge_tts_provider import (
     EdgeNeuralTTSProvider,
     format_edge_pitch,
     format_edge_rate,
+    handle_tts_synthesize,
 )
+from xakustudio.worker.server import TaskContext
+
+
+@pytest.mark.parametrize("task_type", ["translation", "tts"])
+def test_cancellation_during_last_provider_call_stops_result(task_type: str, tmp_path: Path) -> None:
+    cancel = threading.Event()
+    ctx = TaskContext("cancel-test", cancel, lambda *_: None)
+
+    def cancel_during_call(*args, **kwargs):
+        cancel.set()
+        return [] if task_type == "translation" else 1000
+
+    if task_type == "translation":
+        output = tmp_path / "translation.json"
+        with (
+            patch.object(GeminiTranslationProvider, "translate_batch", side_effect=cancel_during_call),
+            pytest.raises(CancelledError),
+        ):
+            handle_translate({
+                "output_path": str(output), "credentials": {"GEMINI_API_KEY": "test"},
+                "segments": [{"id": "line", "source_text": "hello"}],
+            }, ctx)
+        assert not output.exists()
+    else:
+        with (
+            patch.object(EdgeNeuralTTSProvider, "synthesize_to_wav", side_effect=cancel_during_call),
+            pytest.raises(CancelledError),
+        ):
+            handle_tts_synthesize({"items": [{
+                "segment_id": "line", "text": "hello", "voice_id": "km-KH-PisethNeural",
+                "output_path": str(tmp_path / "line.wav"),
+            }]}, ctx)
 
 
 def test_translation_prompts_and_error_guards() -> None:

@@ -242,6 +242,7 @@ def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any
             credentials=credentials,
             options={"model": model},
         )
+        ctx.check_cancelled()
         for inp, out in zip(chunk, translated_chunk, strict=True):
             all_results.append(
                 {

@@ -17,6 +17,58 @@ use xakustudio_lib::worker::{NoopEventSink, WorkerConfig, WorkerManager};
 
 struct TempDirGuard(PathBuf);
 
+#[tokio::test]
+async fn cancelling_native_pipeline_task_stops_its_worker_task() {
+    let db = AppDatabase::connect_in_memory().await.unwrap();
+    let worker = WorkerManager::new(WorkerConfig::discover_default(), Arc::new(NoopEventSink));
+    worker.start().await.unwrap();
+    let scheduler = TaskScheduler::start(
+        db.clone(), Arc::clone(&worker), 1, 2, 2, Arc::new(|_| {}),
+    ).await.unwrap();
+    let worker_for_handler = Arc::clone(&worker);
+    scheduler.register_native_handler("pipeline.synthesize_tts", Arc::new(move |task| {
+        let worker = Arc::clone(&worker_for_handler);
+        Box::pin(async move {
+            worker.call_rpc_with_timeout("task.run", json!({
+                "task_id": task.id,
+                "task_type": "system.self_test",
+                "payload": {"steps": 50, "step_delay_ms": 100},
+            }), None).await.map_err(|error| ("WorkerError".into(), error.message))
+        })
+    })).await;
+    let task_id = Uuid::new_v4().to_string();
+    scheduler.enqueue_dag(None, None, vec![NewTaskSpec {
+        id: task_id.clone(),
+        task_type: "pipeline.synthesize_tts".into(),
+        resource_class: ResourceClass::NetworkIo,
+        input_json: json!({}),
+        depends_on: vec![],
+        max_retries: 0,
+    }]).await.unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let health = worker.call("system.health", json!({})).await.unwrap();
+        if health["active_tasks"].as_array().unwrap().iter().any(|id| id.as_str() == Some(&task_id)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "worker task did not start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(scheduler.cancel_task(&task_id).await.unwrap());
+    loop {
+        let task = db.get_task(&task_id).await.unwrap().unwrap();
+        if task.status == "cancelled" {
+            let health = worker.call("system.health", json!({})).await.unwrap();
+            assert!(!health["active_tasks"].as_array().unwrap().iter().any(|id| id.as_str() == Some(&task_id)));
+            break;
+        }
+        assert!(Instant::now() < deadline, "worker task did not cancel");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    worker.stop().await;
+}
+
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

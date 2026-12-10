@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import wave
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from xakustudio.core.audio import load_wav_mono_float32
+from xakustudio.core.audio import read_mono_frames
 from xakustudio.core.errors import TaskExecutionError
 
 if TYPE_CHECKING:
@@ -114,52 +115,8 @@ def handle_voice_analyze(payload: dict[str, Any], ctx: TaskContext) -> dict[str,
         raise TaskExecutionError("'output_path' is required for voice.analyze")
 
     diar = json.loads(Path(diarization_path).read_text(encoding="utf-8"))
-    turns = diar.get("turns") or []
-    samples, sr = load_wav_mono_float32(audio_path)
-
-    speaker_slices: dict[str, list[np.ndarray]] = {}
-    speaker_samples_count: dict[str, int] = {}
-    max_samples = 60 * sr
-
-    for turn in turns:
-        ctx.check_cancelled()
-        label = str(turn.get("speaker") or "")
-        if not label:
-            continue
-        cur_count = speaker_samples_count.get(label, 0)
-        if cur_count >= max_samples:
-            continue
-
-        s_idx = max(0, round(float(turn["start"]) * sr))
-        e_idx = min(len(samples), round(float(turn["end"]) * sr))
-        if e_idx <= s_idx:
-            continue
-
-        take = min(e_idx - s_idx, max_samples - cur_count)
-        speaker_slices.setdefault(label, []).append(samples[s_idx : s_idx + take])
-        speaker_samples_count[label] = cur_count + take
-
-    speakers_out: dict[str, dict[str, Any]] = {}
-    total_speakers = max(1, len(diar.get("speakers") or speaker_slices))
-
-    for idx, label in enumerate(diar.get("speakers") or list(speaker_slices.keys())):
-        ctx.check_cancelled()
-        chunks = speaker_slices.get(label, [])
-        if chunks:
-            joined = np.concatenate(chunks)
-            median_f0, iqr_f0, voiced_sec = summarize_speaker_pitch(joined, sr)
-        else:
-            median_f0, iqr_f0, voiced_sec = None, None, 0.0
-
-        label_est, conf = classify_voice_presentation(median_f0, voiced_sec)
-        speakers_out[label] = {
-            "median_f0_hz": median_f0,
-            "f0_iqr_hz": iqr_f0,
-            "voiced_seconds": voiced_sec,
-            "voice_presentation": label_est,
-            "confidence": conf,
-        }
-        ctx.emit_progress(((idx + 1) / total_speakers) * 100.0, "analyzing_voice", f"Analyzed {label}")
+    with wave.open(audio_path, "rb") as wav:
+        speakers_out = _analyze_speakers(wav, diar, ctx)
 
     doc = {
         "speakers": speakers_out,
@@ -171,3 +128,60 @@ def handle_voice_analyze(payload: dict[str, Any], ctx: TaskContext) -> dict[str,
     out_file.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {"output_path": str(out_file), "speaker_count": len(speakers_out)}
+
+
+def _analyze_speakers(
+    wav: wave.Wave_read, diar: dict[str, Any], ctx: TaskContext
+) -> dict[str, dict[str, Any]]:
+    sr = wav.getframerate()
+    speaker_ranges: dict[str, list[tuple[int, int]]] = {}
+    speaker_samples_count: dict[str, int] = {}
+    max_samples = 60 * sr
+
+    for turn in diar.get("turns") or []:
+        ctx.check_cancelled()
+        label = str(turn.get("speaker") or "")
+        if not label:
+            continue
+        cur_count = speaker_samples_count.get(label, 0)
+        if cur_count >= max_samples:
+            continue
+
+        s_idx = max(0, round(float(turn["start"]) * sr))
+        e_idx = min(wav.getnframes(), round(float(turn["end"]) * sr))
+        if e_idx <= s_idx:
+            continue
+
+        take = min(e_idx - s_idx, max_samples - cur_count)
+        speaker_ranges.setdefault(label, []).append((s_idx, take))
+        speaker_samples_count[label] = cur_count + take
+
+    speakers_out: dict[str, dict[str, Any]] = {}
+    labels = diar.get("speakers") or list(speaker_ranges)
+    for idx, label in enumerate(labels):
+        ctx.check_cancelled()
+        ranges = speaker_ranges.get(label, [])
+        if ranges:
+            joined = np.empty(speaker_samples_count[label], dtype=np.float32)
+            offset = 0
+            for start, count in ranges:
+                ctx.check_cancelled()
+                wav.setpos(start)
+                frames = read_mono_frames(wav, count)
+                joined[offset : offset + len(frames)] = frames
+                offset += len(frames)
+            median_f0, iqr_f0, voiced_sec = summarize_speaker_pitch(joined[:offset], sr)
+        else:
+            median_f0, iqr_f0, voiced_sec = None, None, 0.0
+
+        label_est, conf = classify_voice_presentation(median_f0, voiced_sec)
+        speakers_out[label] = {
+            "median_f0_hz": median_f0,
+            "f0_iqr_hz": iqr_f0,
+            "voiced_seconds": voiced_sec,
+            "voice_presentation": label_est,
+            "confidence": conf,
+        }
+        ctx.emit_progress(((idx + 1) / len(labels)) * 100.0, "analyzing_voice", f"Analyzed {label}")
+
+    return speakers_out

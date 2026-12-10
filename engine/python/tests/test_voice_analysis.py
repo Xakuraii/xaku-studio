@@ -2,12 +2,50 @@
 
 from __future__ import annotations
 
+import json
+import wave
+from unittest.mock import Mock
+
 import numpy as np
 
+from xakustudio.core.audio import save_wav_pcm16
 from xakustudio.voices.analysis import (
     classify_voice_presentation,
+    handle_voice_analyze,
     summarize_speaker_pitch,
 )
+
+
+def test_analysis_reads_only_selected_frames_per_speaker(tmp_path, monkeypatch) -> None:
+    sr = 4000
+    audio = tmp_path / "recording.wav"
+    turns = tmp_path / "turns.json"
+    output = tmp_path / "voices.json"
+    signal = _sine_wave(200, 80, sr)
+    save_wav_pcm16(audio, np.stack([signal, signal]), sr)
+    turns.write_text(json.dumps({
+        "speakers": ["B", "A", "silent"],
+        "turns": [
+            {"speaker": "A", "start": 10, "end": 65},
+            {"speaker": "B", "start": 78, "end": 90},
+            {"speaker": "A", "start": 65, "end": 80},
+        ],
+    }))
+    reads = []
+    original_read = wave.Wave_read.readframes
+
+    def record_read(reader, count):
+        reads.append((reader.tell(), count))
+        return original_read(reader, count)
+
+    monkeypatch.setattr(wave.Wave_read, "readframes", record_read)
+    handle_voice_analyze({
+        "audio_path": str(audio), "diarization_path": str(turns), "output_path": str(output)
+    }, Mock())
+    assert reads == [(78 * sr, 2 * sr), (10 * sr, 55 * sr), (65 * sr, 5 * sr)]
+    speakers = json.loads(output.read_text())["speakers"]
+    assert abs(speakers["A"]["median_f0_hz"] - 200) <= 10
+    assert speakers["silent"]["voiced_seconds"] == 0
 
 
 def _sine_wave(freq_hz: float, duration_s: float = 2.0, sr: int = 16000) -> np.ndarray:

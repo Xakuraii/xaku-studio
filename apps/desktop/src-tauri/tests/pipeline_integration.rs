@@ -139,8 +139,7 @@ async fn pipeline_dag_resumes_from_failed_step_without_rerunning_completed_steps
         studio,
         preview,
     );
-    pipe.register_handlers().await;
-
+    // The diagnostic tasks exercise scheduling and recovery without invoking external providers.
     let run_id = Uuid::new_v4().to_string();
     let s1 = Uuid::new_v4().to_string();
     let s2 = Uuid::new_v4().to_string();
@@ -168,7 +167,7 @@ async fn pipeline_dag_resumes_from_failed_step_without_rerunning_completed_steps
                 },
                 NewTaskSpec {
                     id: s3.clone(),
-                    task_type: "diag.step3".into(),
+                    task_type: "pipeline.mix_and_subtitles".into(),
                     resource_class: ResourceClass::CpuLight,
                     input_json: json!({ "mode": "local_sleep", "duration_ms": 20 }),
                     depends_on: vec![s2.clone()],
@@ -201,6 +200,7 @@ async fn pipeline_dag_resumes_from_failed_step_without_rerunning_completed_steps
         .await
         .unwrap();
 
+    assert!(pipe.resume_run("another-project", Some(run_id.clone())).await.is_err());
     let resumed = pipe.resume_run(&pid, Some(run_id.clone())).await.unwrap();
     assert_eq!(resumed.tasks.len(), 3);
 
@@ -466,4 +466,31 @@ async fn pipeline_voice_picker_dag_shape_and_chained_mix_export() {
         assert!(Instant::now() < deadline, "Chained pipeline timed out");
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
+
+    let config = AutoDubConfig {
+        use_saved_translations: true,
+        auto_export: false,
+        ..Default::default()
+    };
+    let segment = db.list_dialogue_segments(&pid).await.unwrap().remove(0);
+    db.update_segment_translation(&segment.id, " ").await.unwrap();
+    let incomplete = pipe.start_auto_dub(&pid, config.clone()).await.unwrap_err();
+    assert!(incomplete.contains("1 missing"));
+    db.update_segment_translation(&segment.id, "សួស្តី").await.unwrap();
+    let saved = pipe.start_auto_dub(&pid, config).await.unwrap();
+    assert_eq!(saved.latest_export_id, None, "an earlier export belongs to a different run");
+    let steps: Vec<_> = saved.tasks.iter().map(|task| task.task_type.as_str()).collect();
+    assert_eq!(steps, ["pipeline.ensure_speakers", "pipeline.synthesize_tts", "pipeline.mix_and_subtitles"]);
+    let id = saved.pipeline_run_id.clone().unwrap();
+    assert!(pipe.cancel_run("another-project", Some(id.clone())).await.is_err());
+    pipe.cancel_run(&pid, Some(id.clone())).await.unwrap();
+    scheduler.enqueue_dag(Some(pid.clone()), None, vec![NewTaskSpec {
+        id: Uuid::new_v4().to_string(),
+        task_type: "diag.unrelated".into(),
+        resource_class: ResourceClass::CpuLight,
+        input_json: json!({ "mode": "local_sleep", "duration_ms": 1 }),
+        depends_on: vec![],
+        max_retries: 0,
+    }]).await.unwrap();
+    assert_eq!(pipe.get_status(&pid).await.unwrap().pipeline_run_id, Some(id));
 }

@@ -202,6 +202,7 @@ def handle_tts_synthesize(payload: dict[str, Any], ctx: TaskContext) -> dict[str
             speed_ratio=speed_ratio,
             pitch_hz_delta=pitch_hz_delta,
         )
+        ctx.check_cancelled()
         ctx.emit_progress(100.0, "completed", "Voice synthesis complete")
         return {
             "output_path": output_path,
@@ -231,6 +232,7 @@ def handle_tts_synthesize(payload: dict[str, Any], ctx: TaskContext) -> dict[str
             speed_ratio=speed_ratio,
             pitch_hz_delta=pitch_hz_delta,
         )
+        ctx.check_cancelled()
         results.append(
             {
                 "segment_id": seg_id,

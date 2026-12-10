@@ -40,6 +40,11 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 ## Documentation
 
+In **Auto-Dubbing**, choose **Source audio** to transcribe and translate imported dialogue.
+Choose **Saved translations** to generate new speech from the lines already in your project.
+Use **Translation & Glossary** to search dialogue or find missing translations before starting.
+Both paths support background separation, mixing, subtitles, and optional MP4 export with QA.
+
 - [Documentation Index](docs/README.md)
 - [System Architecture](docs/architecture/SYSTEM_ARCHITECTURE.md)
 - [Worker Protocol Specification](docs/architecture/WORKER_PROTOCOL.md)

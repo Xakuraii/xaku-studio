@@ -1,3 +1,4 @@
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -193,42 +194,39 @@ pub async fn extract_audio_wav(
 
 /// Compute normalized amplitude peaks (0.0..=1.0) from a 16-bit PCM WAV file.
 pub fn compute_wav_waveform_peaks(wav_path: &Path, bucket_count: usize) -> Result<Vec<f32>, String> {
-    let bytes = std::fs::read(wav_path)
-        .map_err(|e| format!("Failed to read WAV for waveform ({}): {e}", wav_path.display()))?;
-
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+    let file = std::fs::File::open(wav_path)
+        .map_err(|e| format!("Failed to open WAV for waveform ({}): {e}", wav_path.display()))?;
+    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut reader = BufReader::new(file);
+    let mut header = [0; 12];
+    if reader.read_exact(&mut header).is_err() || &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
         return Err("Invalid RIFF/WAVE header".to_string());
     }
 
-    let mut pos = 12usize;
-    let mut data_slice: Option<&[u8]> = None;
-    while pos + 8 <= bytes.len() {
-        let chunk_id = &bytes[pos..pos + 4];
-        let chunk_size = u32::from_le_bytes([
-            bytes[pos + 4],
-            bytes[pos + 5],
-            bytes[pos + 6],
-            bytes[pos + 7],
-        ]) as usize;
-        let data_start = pos + 8;
-        let data_end = data_start.saturating_add(chunk_size).min(bytes.len());
-        if chunk_id == b"data" {
-            data_slice = Some(&bytes[data_start..data_end]);
-            break;
+    let mut offset = 12_u64;
+    let data_bytes = loop {
+        let mut chunk = [0; 8];
+        reader.read_exact(&mut chunk).map_err(|_| "WAV file has no data chunk")?;
+        offset += 8;
+        let size = u32::from_le_bytes(chunk[4..].try_into().unwrap()) as u64;
+        if &chunk[..4] == b"data" {
+            break size.min(file_len.saturating_sub(offset));
         }
-        // RIFF chunks are padded to even byte boundaries.
-        pos = data_start + chunk_size + (chunk_size % 2);
-    }
+        offset += size + size % 2;
+        reader.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    };
 
-    let pcm = data_slice.ok_or_else(|| "WAV file has no data chunk".to_string())?;
-    let total_samples = pcm.len() / 2;
+    let total_samples = (data_bytes / 2) as usize;
     if total_samples == 0 || bucket_count == 0 {
         return Ok(vec![0.0; bucket_count]);
     }
 
-    let buckets = bucket_count.min(total_samples).max(1);
-    let samples_per_bucket = (total_samples as f64 / buckets as f64).max(1.0);
+    let buckets = bucket_count.min(total_samples);
+    let samples_per_bucket = total_samples as f64 / buckets as f64;
     let mut peaks = Vec::with_capacity(buckets);
+    let mut buffer = [0; 32 * 1024];
+    let mut consumed = 0;
+    let mut last_sample = 0;
 
     for b in 0..buckets {
         let start_idx = ((b as f64) * samples_per_bucket).floor() as usize;
@@ -236,16 +234,19 @@ pub fn compute_wav_waveform_peaks(wav_path: &Path, bucket_count: usize) -> Resul
             .ceil()
             .min(total_samples as f64) as usize;
 
-        let mut max_amp: f32 = 0.0;
-        for s in start_idx..end_idx.max(start_idx + 1).min(total_samples) {
-            let offset = s * 2;
-            let sample = i16::from_le_bytes([pcm[offset], pcm[offset + 1]]);
-            let amp = (sample as i32).abs() as f32 / 32768.0;
-            if amp > max_amp {
-                max_amp = amp;
+        // Fractional bucket boundaries share one sample with the preceding bucket.
+        let mut peak = if start_idx < consumed { last_sample } else { 0 };
+        while consumed < end_idx {
+            let count = (end_idx - consumed).min(buffer.len() / 2);
+            let block = &mut buffer[..2 * count];
+            reader.read_exact(block).map_err(|e| format!("Failed to read waveform samples: {e}"))?;
+            for sample in block.chunks_exact(2) {
+                last_sample = i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs();
+                peak = peak.max(last_sample);
             }
+            consumed += count;
         }
-        peaks.push((max_amp * 1000.0).round() / 1000.0);
+        peaks.push((f32::from(peak) * (1000.0 / 32768.0)).round() / 1000.0);
     }
 
     Ok(peaks)

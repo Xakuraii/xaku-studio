@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DialogueSegmentRecord, SpeakerRecord } from "@xakustudio/shared";
 import {
@@ -49,6 +49,16 @@ export function TranslationPanel({
     Record<string, string>
   >({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [missingOnly, setMissingOnly] = useState(false);
+  const visibleLines = useMemo(() => {
+    const term = query.trim().normalize().toLowerCase();
+    return segments.filter((line) =>
+      (!missingOnly || !line.translated_text.trim()) &&
+      (!term || [line.source_text, line.translated_text].some((text) =>
+        text.normalize().toLowerCase().includes(term)))
+    );
+  }, [segments, query, missingOnly]);
 
   const providersQuery = useQuery({
     queryKey: ["providers", "catalog"],
@@ -78,11 +88,18 @@ export function TranslationPanel({
   });
 
   const saveLineMutation = useMutation({
+    mutationKey: ["translation", "save", projectId],
     mutationFn: ({ id, text }: { id: string; text: string }) =>
       updateSegmentTranslation(id, text),
-    onSuccess: () => {
+    onSuccess: async (line, { id, text }) => {
       setErrorMsg(null);
-      queryClient.invalidateQueries({ queryKey: ["transcript", projectId] });
+      await queryClient.invalidateQueries({ queryKey: ["transcript", line.project_id] });
+      setDraftTranslations((drafts) => {
+        if (drafts[id] !== text) return drafts;
+        const next = { ...drafts };
+        delete next[id];
+        return next;
+      });
     },
     onError: (err) => setErrorMsg(String(err)),
   });
@@ -284,6 +301,18 @@ export function TranslationPanel({
         <Card className="lg:col-span-8">
           <CardHeader>
             <CardTitle>Localized Dialogue ({segments.length} lines)</CardTitle>
+            {segments.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+                <input type="search" aria-label="Search dialogue" placeholder="Search source or translation"
+                  value={query} onChange={(event) => setQuery(event.target.value)}
+                  className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2" />
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className="accent-primary" checked={missingOnly}
+                    onChange={(event) => setMissingOnly(event.target.checked)} />
+                  Missing translations
+                </label>
+              </div>
+            )}
           </CardHeader>
           <CardContent className="space-y-3 text-xs">
             {segments.length === 0 ? (
@@ -291,8 +320,10 @@ export function TranslationPanel({
                 Transcribe dialogue first in the <strong>Transcript & Speakers</strong>{" "}
                 tab before translating.
               </div>
+            ) : visibleLines.length === 0 ? (
+              <p role="status" className="p-3 text-muted-foreground">No dialogue matches these filters.</p>
             ) : (
-              segments.map((seg) => {
+              visibleLines.map((seg) => {
                 const draft = draftTranslations[seg.id] ?? seg.translated_text;
                 const speakerName = seg.speaker_id
                   ? speakerById.get(seg.speaker_id) ?? "Speaker"
@@ -337,6 +368,8 @@ export function TranslationPanel({
                     </div>
 
                     <textarea
+                      aria-label={`Translation for line ${seg.segment_index + 1}`}
+                      disabled={isRunning}
                       rows={2}
                       value={draft}
                       placeholder="Enter or generate Khmer translation..."

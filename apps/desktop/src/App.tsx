@@ -1,22 +1,28 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
-import { ExportQaView } from "@/features/export/ExportQaView";
 import { HomeDashboard } from "@/features/home/HomeDashboard";
-import { ModelsProvidersView } from "@/features/models/ModelsProvidersView";
-import { ProjectsView } from "@/features/projects/ProjectsView";
-import { SettingsView } from "@/features/settings/SettingsView";
-import { ManualStudioView } from "@/features/studio/ManualStudioView";
-import { SubtitleStudioView } from "@/features/subtitles/SubtitleStudioView";
-import { TranscriptionView } from "@/features/transcription/TranscriptionView";
-import { CharactersVoicesView } from "@/features/voices/CharactersVoicesView";
+import { useWorker } from "@/hooks/useWorker";
 import { useAppStore } from "@/stores/appStore";
+
+const editors = {
+  "projects": lazy(() => import("@/features/projects/ProjectsView").then((m) => ({ default: m.ProjectsView }))),
+  "auto-dubbing": lazy(() => import("@/features/transcription/TranscriptionView").then((m) => ({ default: m.TranscriptionView }))),
+  "manual-studio": lazy(() => import("@/features/studio/ManualStudioView").then((m) => ({ default: m.ManualStudioView }))),
+  "characters": lazy(() => import("@/features/voices/CharactersVoicesView").then((m) => ({ default: m.CharactersVoicesView }))),
+  "subtitles": lazy(() => import("@/features/subtitles/SubtitleStudioView").then((m) => ({ default: m.SubtitleStudioView }))),
+  "export": lazy(() => import("@/features/export/ExportQaView").then((m) => ({ default: m.ExportQaView }))),
+  "models": lazy(() => import("@/features/models/ModelsProvidersView").then((m) => ({ default: m.ModelsProvidersView }))),
+  "settings": lazy(() => import("@/features/settings/SettingsView").then((m) => ({ default: m.SettingsView }))),
+};
 
 const queryClient = new QueryClient();
 
 function AppContent() {
   const activeSection = useAppStore((s) => s.activeSection);
+  const Editor = activeSection === "home" ? null : editors[activeSection];
+  const worker = useWorker();
   const theme = useAppStore((s) => s.theme);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -36,28 +42,12 @@ function AppContent() {
         onCloseMobile={() => setMobileNavOpen(false)}
       />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar onOpenMobileNav={() => setMobileNavOpen(true)} />
-        <main className="flex-1 overflow-y-auto px-4 py-6 lg:px-8">
+        <TopBar status={worker.statusQuery.data} onOpenMobileNav={() => setMobileNavOpen(true)} />
+        <main key={activeSection} className="flex-1 overflow-y-auto px-4 py-6 lg:px-8">
           <div className="mx-auto max-w-6xl">
-            {activeSection === "home" ? (
-              <HomeDashboard />
-            ) : activeSection === "projects" ? (
-              <ProjectsView />
-            ) : activeSection === "auto-dubbing" ? (
-              <TranscriptionView />
-            ) : activeSection === "manual-studio" ? (
-              <ManualStudioView />
-            ) : activeSection === "characters" ? (
-              <CharactersVoicesView />
-            ) : activeSection === "subtitles" ? (
-              <SubtitleStudioView />
-            ) : activeSection === "export" ? (
-              <ExportQaView />
-            ) : activeSection === "models" ? (
-              <ModelsProvidersView />
-            ) : (
-              <SettingsView />
-            )}
+            <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Opening workspace…</p>}>
+              {Editor ? <Editor /> : <HomeDashboard worker={worker} />}
+            </Suspense>
           </div>
         </main>
       </div>

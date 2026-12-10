@@ -14,9 +14,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
-import { useWorker } from "@/hooks/useWorker";
+import type { useWorker } from "@/hooks/useWorker";
 import { getMediaEngineStatus, getProjectSummary } from "@/lib/tauri";
-import { useAppStore, type NavSection } from "@/stores/appStore";
+import { useAppStore } from "@/stores/appStore";
 
 function stateTone(state?: string) {
   switch (state) {
@@ -31,14 +31,14 @@ function stateTone(state?: string) {
   }
 }
 
-export function HomeDashboard() {
+export function HomeDashboard({ worker }: { worker: ReturnType<typeof useWorker> }) {
   const {
     inTauri,
     statusQuery,
     pingMutation,
     restartMutation,
     selfTestMutation,
-  } = useWorker();
+  } = worker;
   const latestProgress = useAppStore((s) => s.latestProgress);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
@@ -60,58 +60,16 @@ export function HomeDashboard() {
   const media = mediaQuery.data;
   const summary = summaryQuery.data;
 
-  const hasProject = Boolean(activeProjectId && summary?.project);
-  const hasSource = Boolean(summary?.inspection);
-  const stageSteps: {
-    id: NavSection;
-    title: string;
-    status: string;
-    tone: "primary" | "success" | "neutral";
-    cta: string;
-  }[] = [
-    {
-      id: "projects",
-      title: "1. Projects & Import",
-      status: hasSource ? "Source Ready" : hasProject ? "Active" : "Standby",
-      tone: hasSource ? "success" : hasProject ? "primary" : "neutral",
-      cta: "Manage",
-    },
-    {
-      id: "auto-dubbing",
-      title: "2. Auto-Dubbing & Translation",
-      status:
-        status?.state === "ready"
-          ? hasSource
-            ? "Ready"
-            : "Worker Ready"
-          : "Standby",
-      tone: status?.state === "ready" && hasSource ? "primary" : "neutral",
-      cta: "Launch",
-    },
-    {
-      id: "manual-studio",
-      title: "3. Manual Studio & BGM",
-      status: hasSource ? "Workspace Ready" : "Standby",
-      tone: "neutral",
-      cta: "Open",
-    },
-    {
-      id: "export",
-      title: "4. Export & QA",
-      status:
-        media?.ffmpeg_available && media?.ffprobe_available
-          ? "Engine Ready"
-          : "Standby",
-      tone: "neutral",
-      cta: "Review",
-    },
-  ];
+  const source = summary?.assets.find((asset) => asset.role === "source_video");
+  const hasAudio = summary?.assets.some((asset) => asset.role === "extracted_audio_ai");
+  const project = summary?.project;
+  const loadingProject = Boolean(activeProjectId) && summaryQuery.isLoading;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Workstation Foundation"
-        description="Pipeline overview & local compute runtime for Chinese → Khmer video localization."
+        title="Dubbing workspace"
+        description="Manage the current production and check your local rendering tools."
         actions={
           <>
             <Button
@@ -168,53 +126,34 @@ export function HomeDashboard() {
         </div>
       )}
 
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>Production Launchpad</CardTitle>
-            {summary?.project && (
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                {summary.project.name} ({summary.project.source_lang} →{" "}
-                {summary.project.target_lang})
-              </span>
-            )}
+      <section aria-label="Active production" className="overflow-hidden rounded-xl border border-border bg-surface">
+        <div className="grid md:grid-cols-[minmax(0,1fr)_minmax(13rem,0.55fr)]">
+          <div className="min-w-0 p-6 md:p-8">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Film className="size-4 text-primary" /> Active project
+            </div>
+            <h2 className="my-3 break-words text-3xl font-semibold tracking-tight">
+              {project?.name ?? (loadingProject ? "Loading project…" : summaryQuery.isError ? "Project unavailable" : "Start a dubbing project")}
+            </h2>
+            <p className="break-words text-sm text-muted-foreground">
+              {source ? source.file_path.split(/[\\/]/).pop() : summaryQuery.isError ? String(summaryQuery.error) :
+                loadingProject ? "Reading project details." : project ? "Import media with an audio track to begin dubbing." :
+                "Create a project and import the video you want to localize."}
+            </p>
+            <Button className="mt-5" onClick={() => setActiveSection(hasAudio ? "auto-dubbing" : "projects")}>
+              {hasAudio ? "Continue to auto-dubbing" : project ? "Manage source media" : "Open projects"}
+              <ArrowRight className="size-4" />
+            </Button>
           </div>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-            {stageSteps.map((step, idx) => (
-              <div key={step.id} className="flex items-stretch gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveSection(step.id)}
-                  className="group flex flex-1 flex-col justify-between rounded-lg border border-border bg-surface-elevated/70 p-4 text-left transition-colors hover:border-primary/40 hover:bg-surface-elevated cursor-pointer"
-                >
-                  <div>
-                    <div className="text-[13px] font-semibold tracking-tight text-foreground">
-                      {step.title}
-                    </div>
-                    <div className="mt-2.5">
-                      <Badge tone={step.tone}>{step.status}</Badge>
-                    </div>
-                  </div>
-                  <div className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-primary group-hover:underline">
-                    <span>{step.cta}</span>
-                    <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
-                  </div>
-                </button>
-                {idx < stageSteps.length - 1 && (
-                  <div
-                    className="hidden items-center text-muted-foreground/50 xl:flex"
-                    aria-hidden="true"
-                  >
-                    <ArrowRight className="h-4 w-4" />
-                  </div>
-                )}
-              </div>
-            ))}
+          <div className="flex flex-col justify-center gap-4 border-t border-border bg-surface-elevated p-6 md:border-t-0 md:border-l">
+            {project && <span className="font-mono text-sm text-foreground">{project.source_lang} → {project.target_lang}</span>}
+            <div className="text-sm font-semibold">Review workspace</div>
+            <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("manual-studio")}>Open audio timeline <ArrowRight className="size-4" /></button>
+            <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("subtitles")}>Edit subtitles <ArrowRight className="size-4" /></button>
+            <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("export")}>Review exports <ArrowRight className="size-4" /></button>
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Card>
@@ -266,7 +205,7 @@ export function HomeDashboard() {
                 ? "CUDA Ready"
                 : caps?.gpu_name
                   ? "GPU Detected"
-                  : "CPU Mode"}
+                  : caps ? "CPU Mode" : "Unknown"}
             </Badge>
           </CardHeader>
           <CardContent className="divide-y divide-border/70 px-4 pt-1 pb-4 text-xs">

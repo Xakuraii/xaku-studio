@@ -95,7 +95,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
       <aside
         className={cn(
           "fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-border bg-surface transition-transform duration-150 ease-out lg:static lg:translate-x-0",
-          mobileOpen ? "translate-x-0" : "-translate-x-full"
+          mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full lg:visible"
         )}
       >
         <div className="flex h-14 items-center justify-between border-b border-border px-4">
@@ -146,6 +146,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
                       key={item.id}
                       type="button"
                       onClick={() => handleSelect(item.id)}
+                      aria-current={active ? "page" : undefined}
                       className={cn(
                         "flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer",
                         active

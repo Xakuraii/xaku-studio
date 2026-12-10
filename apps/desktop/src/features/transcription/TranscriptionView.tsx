@@ -19,6 +19,7 @@ import { OneClickPipelinePanel } from "@/features/transcription/OneClickPipeline
 import { TranslationPanel } from "@/features/translation/TranslationPanel";
 import {
   createSpeaker,
+  getProjectSummary,
   getTranscript,
   isTauriRuntime,
   listProjects,
@@ -28,8 +29,7 @@ import {
   setSpeakerVoicePresentation,
   splitSegment,
   startTranscription,
-  subscribeSchedulerEvents,
-  subscribeWorkerEvents,
+  subscribeTaskUpdates,
   updateSegmentSpeaker,
   updateSegmentText,
 } from "@/lib/tauri";
@@ -77,40 +77,35 @@ export function TranscriptionView() {
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   useEffect(() => {
-    let unsubSched: (() => void) | undefined;
-    let unsubWorker: (() => void) | undefined;
-
-    subscribeSchedulerEvents(
-      () => {
-        if (activeProjectId) {
-          queryClient.invalidateQueries({
-            queryKey: ["transcript", activeProjectId],
-          });
-        }
-      },
-      () => {}
-    ).then((fn) => {
-      unsubSched = fn;
-    });
-
-    subscribeWorkerEvents(
-      () => {},
-      () => {
-        if (activeProjectId) {
-          queryClient.invalidateQueries({
-            queryKey: ["transcript", activeProjectId],
-          });
-        }
-      }
-    ).then((fn) => {
-      unsubWorker = fn;
-    });
-
-    return () => {
-      unsubSched?.();
-      unsubWorker?.();
+    if (!inTauri || !activeProjectId) return;
+    let closed = false;
+    let unsubscribe: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      if (closed || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void queryClient.invalidateQueries({ queryKey: ["pipeline", "status", activeProjectId] });
+        void queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
+      }, 200);
     };
-  }, [activeProjectId, queryClient]);
+    subscribeTaskUpdates((task) => {
+      if (task.project_id === activeProjectId) refresh();
+    }).then((stop) => {
+      if (closed) stop();
+      else {
+        unsubscribe = stop;
+        refresh();
+      }
+    }).catch((error) => {
+      if (!closed) setErrorMsg(String(error));
+    });
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      unsubscribe?.();
+    };
+  }, [activeProjectId, inTauri, queryClient]);
 
   const projectsQuery = useQuery({
     queryKey: ["projects", "list"],
@@ -130,6 +125,12 @@ export function TranscriptionView() {
     enabled: inTauri,
   });
 
+  const summaryQuery = useQuery({
+    queryKey: ["projects", "summary", activeProjectId],
+    queryFn: () => getProjectSummary(activeProjectId!),
+    enabled: inTauri && Boolean(activeProjectId),
+  });
+
   const transcriptQuery = useQuery({
     queryKey: ["transcript", activeProjectId],
     queryFn: () => getTranscript(activeProjectId!),
@@ -138,19 +139,9 @@ export function TranscriptionView() {
       const hasActive = q.state.data?.latest_run_tasks.some(
         (t) => t.status === "queued" || t.status === "running"
       );
-      return hasActive ? 2_000 : false;
+      return hasActive ? 10_000 : false;
     },
   });
-
-  useEffect(() => {
-    if (transcriptQuery.data?.segments) {
-      const next: Record<string, string> = {};
-      for (const s of transcriptQuery.data.segments) {
-        next[s.id] = s.source_text;
-      }
-      setDraftTexts(next);
-    }
-  }, [transcriptQuery.data?.segments]);
 
   const startMutation = useMutation({
     mutationFn: () => startTranscription(activeProjectId!, modelSize),
@@ -166,10 +157,16 @@ export function TranscriptionView() {
   const saveTextMutation = useMutation({
     mutationFn: ({ id, text }: { id: string; text: string }) =>
       updateSegmentText(id, text),
-    onSuccess: () => {
+    onSuccess: async (_, { id, text }) => {
       setErrorMsg(null);
-      queryClient.invalidateQueries({
+      await queryClient.invalidateQueries({
         queryKey: ["transcript", activeProjectId],
+      });
+      setDraftTexts((drafts) => {
+        if (drafts[id] !== text) return drafts;
+        const next = { ...drafts };
+        delete next[id];
+        return next;
       });
     },
     onError: (err) => setErrorMsg(String(err)),
@@ -280,8 +277,8 @@ export function TranscriptionView() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Transcription & Speakers"
-        description="Transcribe Chinese dialogue with Faster-Whisper + Silero VAD, diarize speakers, review vocal presentation estimates, and edit segments before translation."
+        title="Auto-dubbing studio"
+        description="Build a dubbed track from source audio or a translation you’ve already reviewed."
         actions={
           <>
             <select
@@ -301,66 +298,10 @@ export function TranscriptionView() {
               )}
             </select>
 
-            <select
-              aria-label="Whisper model size"
-              value={modelSize}
-              onChange={(e) => setModelSize(e.target.value)}
-              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
-            >
-              <option value="auto">Model: Auto (Preset)</option>
-              <option value="small">Model: small</option>
-              <option value="medium">Model: medium</option>
-              <option value="large-v3-turbo">Model: large-v3-turbo</option>
-            </select>
 
-            <Button
-              size="sm"
-              disabled={
-                !inTauri || !activeProjectId || isRunning || startMutation.isPending
-              }
-              onClick={() => startMutation.mutate()}
-            >
-              <Play className="h-3.5 w-3.5" />
-              {isRunning ? "Processing..." : "Transcribe & Detect Speakers"}
-            </Button>
           </>
         }
       />
-
-      {!inTauri && (
-        <Card className="border-amber-500/40 bg-amber-500/5">
-          <CardContent className="pt-4 text-xs text-amber-300">
-            Transcription and speaker diarization require the Tauri desktop shell
-            (<code className="font-mono">npm run dev</code>).
-          </CardContent>
-        </Card>
-      )}
-
-      {hfMissing && (
-        <Card className="border-amber-500/40 bg-amber-500/5">
-          <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-4 text-xs text-amber-200">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>
-                <strong>HF_TOKEN</strong> is not configured. Transcription will
-                still succeed, but automatic speaker diarization requires a
-                Hugging Face token with{" "}
-                <code className="font-mono">
-                  pyannote/speaker-diarization-community-1
-                </code>{" "}
-                terms accepted.
-              </span>
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => setActiveSection("models")}
-            >
-              Configure HF_TOKEN
-            </Button>
-          </CardContent>
-        </Card>
-      )}
 
       {errorMsg && (
         <Card className="border-red-500/40 bg-red-500/10">
@@ -371,16 +312,26 @@ export function TranscriptionView() {
       )}
 
       <OneClickPipelinePanel
+        key={activeProjectId}
         projectId={activeProjectId}
-        hfMissing={Boolean(hfMissing)}
+        hfMissing={hfMissing}
+        geminiMissing={providersQuery.data?.find((p) => p.provider_id === "gemini-translation")?.credential_configured === false}
+        hasAudio={summaryQuery.data?.assets.some((asset) => asset.role === "extracted_audio_ai")}
+        translated={segments.filter((seg) => seg.translated_text.trim()).length}
+        totalLines={segments.length}
+        projectBusy={isRunning}
+        onReview={() => {
+          setModeTab("translation");
+          document.getElementById("translation-review")?.focus();
+        }}
       />
 
-      {runTasks.length > 0 && (
+      {runTasks.length > 0 && !runTasks.some((t) => t.task_type === "pipeline.mix_and_subtitles") && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-primary" />
-              Latest Pipeline Run
+              Latest project task
             </CardTitle>
           </CardHeader>
           <CardContent className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
@@ -421,6 +372,7 @@ export function TranscriptionView() {
         </Button>
         <Button
           size="sm"
+          id="translation-review"
           variant={modeTab === "translation" ? "default" : "ghost"}
           onClick={() => setModeTab("translation")}
         >
@@ -437,6 +389,56 @@ export function TranscriptionView() {
           isRunning={isRunning}
         />
       ) : (
+      <>
+      <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Whisper model size"
+              value={modelSize}
+              onChange={(e) => setModelSize(e.target.value)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+            >
+              <option value="auto">Model: Auto (Preset)</option>
+              <option value="small">Model: small</option>
+              <option value="medium">Model: medium</option>
+              <option value="large-v3-turbo">Model: large-v3-turbo</option>
+            </select>
+
+            <Button
+              size="sm"
+              disabled={
+                !inTauri || !activeProjectId || isRunning || startMutation.isPending
+              }
+              onClick={() => startMutation.mutate()}
+            >
+              <Play className="h-3.5 w-3.5" />
+              {isRunning ? "Processing..." : "Transcribe & Detect Speakers"}
+            </Button>
+      </div>
+      {hfMissing && (
+        <Card className="border-amber-500/40 bg-amber-500/5">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-4 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                Automatic speaker detection requires a
+                Hugging Face token with{" "}
+                <code className="font-mono">
+                  pyannote/speaker-diarization-community-1
+                </code>{" "}
+                terms accepted.
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setActiveSection("models")}
+            >
+              Configure HF_TOKEN
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-4">
           <CardHeader>
@@ -663,6 +665,7 @@ export function TranscriptionView() {
           </CardContent>
         </Card>
       </div>
+      </>
       )}
     </div>
   );
