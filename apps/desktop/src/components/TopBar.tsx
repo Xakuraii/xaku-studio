@@ -2,22 +2,21 @@ import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FolderKanban, Menu, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useWorker } from "@/hooks/useWorker";
+import type { WorkerStatus } from "@xakustudio/shared";
 import { isTauriRuntime, listProjects } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 
 interface TopBarProps {
+  status?: WorkerStatus;
   onOpenMobileNav: () => void;
 }
 
-export function TopBar({ onOpenMobileNav }: TopBarProps) {
+export function TopBar({ status, onOpenMobileNav }: TopBarProps) {
   const inTauri = isTauriRuntime();
   const activeSection = useAppStore((s) => s.activeSection);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
-
-  const { statusQuery } = useWorker();
 
   const projectsQuery = useQuery({
     queryKey: ["projects", "list"],
@@ -35,7 +34,6 @@ export function TopBar({ onOpenMobileNav }: TopBarProps) {
     }
   }, [activeProjectId, projectsQuery.data, setActiveProjectId]);
 
-  const status = statusQuery.data;
   const caps = status?.capabilities;
   const projects = projectsQuery.data ?? [];
 

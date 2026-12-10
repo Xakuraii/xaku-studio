@@ -605,7 +605,10 @@ export async function subscribeWorkerEvents(
     (e) => {
       onProgress(e.payload);
     }
-  );
+  ).catch((error) => {
+    unlistenStatus();
+    throw error;
+  });
   return () => {
     unlistenStatus();
     unlistenProgress();

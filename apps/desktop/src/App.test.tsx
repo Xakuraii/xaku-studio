@@ -13,7 +13,7 @@ describe("XakuStudio workstation shell", () => {
     });
   });
 
-  it("renders workstation dashboard, navigates across Stage 6 views, and switches themes", () => {
+  it("renders workstation dashboard, navigates across Stage 6 views, and switches themes", async () => {
     render(<App />);
 
     expect(
@@ -22,11 +22,11 @@ describe("XakuStudio workstation shell", () => {
           node?.tagName === "DIV" && node?.textContent === "XakuStudio"
       )
     ).toBeInTheDocument();
-    expect(screen.getByText("Workstation Foundation")).toBeInTheDocument();
+    expect(screen.getByText("Dubbing workspace")).toBeInTheDocument();
     expect(screen.getByText("FFmpeg Engine")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Auto-Dubbing$/i }));
-    expect(screen.getByText("Auto-dubbing studio")).toBeInTheDocument();
+    expect(await screen.findByText("Auto-dubbing studio")).toBeInTheDocument();
     expect(
       screen.getByText("Dubbing setup")
     ).toBeInTheDocument();
@@ -39,39 +39,39 @@ describe("XakuStudio workstation shell", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /Characters & Voices/i })
     );
-    expect(screen.getByText("Voice Audition Sample")).toBeInTheDocument();
+    expect(await screen.findByText("Voice Audition Sample")).toBeInTheDocument();
     expect(screen.getByText(/Character Voice Profiles/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Manual Studio$/i }));
     expect(
-      screen.getByRole("heading", { name: "Manual Studio & Timeline" })
+      await screen.findByRole("heading", { name: "Manual Studio & Timeline" })
     ).toBeInTheDocument();
     expect(screen.getByText("Audio Mix & Ducking")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Subtitle Studio$/i }));
     expect(
-      screen.getByRole("heading", { name: "Subtitle Studio" })
+      await screen.findByRole("heading", { name: "Subtitle Studio" })
     ).toBeInTheDocument();
     expect(screen.getByText("Khmer Style Settings")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Export & QA/i }));
     expect(
-      screen.getByRole("heading", { name: /Video Export & QA/i })
+      await screen.findByRole("heading", { name: /Video Export & QA/i })
     ).toBeInTheDocument();
     expect(screen.getByText("Render Configuration")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Projects$/i }));
-    expect(screen.getByText("New Project")).toBeInTheDocument();
+    expect(await screen.findByText("New Project")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: /Models & Providers/i })
     );
     expect(
-      screen.getByText("Models, Providers & Task Queue")
+      await screen.findByText("Models, Providers & Task Queue")
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Settings/i }));
-    expect(screen.getByText("Appearance")).toBeInTheDocument();
+    expect(await screen.findByText("Appearance")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Light" }));
     expect(document.documentElement.classList.contains("dark")).toBe(false);

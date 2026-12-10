@@ -19,22 +19,28 @@ export function useWorker() {
   const inTauri = isTauriRuntime();
 
   useEffect(() => {
+    if (!inTauri) return;
+    let disposed = false;
     let cleanup: (() => void) | undefined;
     subscribeWorkerEvents(
       (status) => {
-        queryClient.setQueryData<WorkerStatus>(WORKER_STATUS_KEY, status);
+        if (!disposed) queryClient.setQueryData<WorkerStatus>(WORKER_STATUS_KEY, status);
       },
       (progress) => {
-        setLatestProgress(progress);
+        if (!disposed) setLatestProgress(progress);
       }
     ).then((unlisten) => {
-      cleanup = unlisten;
+      if (disposed) unlisten();
+      else cleanup = unlisten;
+    }).catch((error) => {
+      console.error("Could not subscribe to worker events", error);
     });
 
     return () => {
+      disposed = true;
       cleanup?.();
     };
-  }, [queryClient, setLatestProgress]);
+  }, [inTauri, queryClient, setLatestProgress]);
 
   const statusQuery = useQuery({
     queryKey: WORKER_STATUS_KEY,
