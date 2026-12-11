@@ -234,8 +234,11 @@ pub fn run() {
                 cache_dir_for_settings,
                 voices_dir_for_settings,
             );
-            tauri::async_runtime::block_on(pipeline_svc.register_handlers());
-            task_scheduler.start_dispatching();
+            let sched_init = Arc::clone(&task_scheduler);
+            tauri::async_runtime::block_on(async {
+                pipeline_svc.register_handlers().await;
+                sched_init.start_dispatching();
+            });
             let pm_init = Arc::clone(&project_manager);
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = pm_init.register_existing_assets().await {
