@@ -611,6 +611,22 @@ impl PipelineService {
             ));
         }
 
+        let worker_status = self.worker.status().await;
+        let voxpocket_ready = worker_status
+            .capabilities
+            .as_ref()
+            .is_some_and(|c| c.providers.iter().any(|p| p.provider_id == "voxpocket-v6.3" && p.available));
+        let candidate_voices: Vec<VoicePreset> = if voxpocket_ready {
+            voices.clone()
+        } else {
+            let non_vp: Vec<VoicePreset> = voices
+                .iter()
+                .filter(|v| v.provider_id != "voxpocket-v6.3")
+                .cloned()
+                .collect();
+            if non_vp.is_empty() { voices.clone() } else { non_vp }
+        };
+
         // Auto-assign target-language voices for speakers that don't have one yet.
         let mut updated_speakers = Vec::with_capacity(speakers.len());
         for (idx, sp) in speakers.drain(..).enumerate() {
@@ -621,7 +637,7 @@ impl PipelineService {
             if has_voice {
                 updated_speakers.push(sp);
             } else {
-                let preset = pick_voice_for_speaker(&voices, &project.target_lang, &sp.voice_gender_est, idx);
+                let preset = pick_voice_for_speaker(&candidate_voices, &project.target_lang, &sp.voice_gender_est, idx);
                 let saved = self
                     .db
                     .assign_speaker_voice(&sp.id, &preset.provider_id, &preset.voice_id, "{}")
@@ -634,6 +650,21 @@ impl PipelineService {
         let speaker_map: HashMap<String, &SpeakerRecord> =
             updated_speakers.iter().map(|s| (s.id.clone(), s)).collect();
         let fallback_speaker = updated_speakers.first();
+        let profiles = self
+            .db
+            .list_voice_profiles()
+            .await
+            .map_err(|e| ("DatabaseError".to_string(), e))?;
+        let profile_map: HashMap<String, _> = profiles.into_iter().map(|p| (p.id.clone(), p)).collect();
+        let pron_entries: Vec<Value> = self
+            .db
+            .list_pronunciation_entries(Some(project_id))
+            .await
+            .map_err(|e| ("DatabaseError".to_string(), e))?
+            .into_iter()
+            .filter(|e| e.enabled != 0)
+            .map(|e| json!({ "term": e.term, "replacement": e.replacement, "enabled": true }))
+            .collect();
 
         let dialogue_dir = Path::new(&project.root_path).join("generated/dialogue");
         tokio::fs::create_dir_all(&dialogue_dir)
@@ -661,14 +692,34 @@ impl PipelineService {
                 serde_json::from_str(&sp.voice_settings_json).unwrap_or_else(|_| json!({}));
             let speed_ratio = settings.get("speed_ratio").and_then(Value::as_f64).unwrap_or(1.0);
             let pitch_hz_delta = settings.get("pitch_hz_delta").and_then(Value::as_i64).unwrap_or(0);
+            let prof = settings
+                .get("voice_profile_id")
+                .and_then(Value::as_str)
+                .and_then(|id| profile_map.get(id))
+                .or_else(|| profile_map.get(voice_id));
+            let eff_style = seg
+                .emotion_override
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| seg.emotion_est.clone());
             let out_wav = dialogue_dir.join(format!("{}_{synthesis_id}.wav", seg.id));
             items.push(json!({
                 "segment_id": seg.id,
                 "text": seg.translated_text,
+                "language": project.target_lang,
+                "provider_id": sp.voice_provider_id,
                 "voice_id": voice_id,
                 "output_path": out_wav.to_string_lossy(),
                 "speed_ratio": speed_ratio,
                 "pitch_hz_delta": pitch_hz_delta,
+                "reference_wav_path": prof.and_then(|p| p.reference_audio_path.clone()),
+                "reference_transcript": prof.map(|p| p.reference_transcript.clone()),
+                "authorization_confirmed": prof.is_some_and(|p| p.authorization_confirmed != 0),
+                "style": eff_style,
+                "style_instruction": seg.style_instruction,
+                "cfg_value": settings.get("cfg_value").and_then(Value::as_f64).unwrap_or(2.0),
+                "inference_timesteps": settings.get("inference_timesteps").and_then(Value::as_i64).unwrap_or(10),
+                "seed": settings.get("seed").and_then(Value::as_i64).unwrap_or(0),
             }));
         }
 
@@ -691,7 +742,10 @@ impl PipelineService {
                 json!({
                     "task_id": task.id,
                     "task_type": "tts.synthesize",
-                    "payload": { "items": items },
+                    "payload": {
+                        "items": items,
+                        "pronunciation_entries": pron_entries,
+                    },
                 }),
                 None,
             )
@@ -940,8 +994,16 @@ pub fn pick_voice_for_speaker<'a>(
         lang_matches
     };
 
+    // Prefer VoxPocket v6.3 first when available in the candidate pool for Khmer/English.
+    let vox_pool: Vec<&VoicePreset> = pool
+        .iter()
+        .copied()
+        .filter(|v| v.provider_id == "voxpocket-v6.3")
+        .collect();
+    let active_pool = if !vox_pool.is_empty() { &vox_pool } else { &pool };
+
     if matches!(gender_est, "masculine" | "feminine") {
-        if let Some(exact) = pool
+        if let Some(exact) = active_pool
             .iter()
             .copied()
             .find(|v| v.gender_presentation.eq_ignore_ascii_case(gender_est))
@@ -950,7 +1012,7 @@ pub fn pick_voice_for_speaker<'a>(
         }
     }
 
-    pool[speaker_index % pool.len()]
+    active_pool[speaker_index % active_pool.len()]
 }
 
 pub fn compute_run_status(

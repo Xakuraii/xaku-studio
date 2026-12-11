@@ -15,10 +15,12 @@ use tracing_subscriber::EnvFilter;
 
 use core::export::ExportService;
 use core::localization::LocalizationService;
+use core::models::ModelManagerService;
 use core::pipeline::PipelineService;
 use core::projects::ProjectManager;
 use core::studio::StudioService;
 use core::transcription::TranscriptionService;
+use core::voices::VoiceProfileService;
 use database::AppDatabase;
 use downloads::DownloadManager;
 use media::preview_server::MediaPreviewServer;
@@ -99,6 +101,8 @@ pub fn run() {
             let worker_for_sched = Arc::clone(&worker);
             let worker_for_loc = Arc::clone(&worker);
             let cache_dir_for_loc = app_data_dir.join("cache");
+            let models_dir_for_mgr = models_dir.clone();
+            let voices_dir_for_svc = app_data_dir.join("voices");
 
             let (db, preview_server, sys_res, download_mgr, task_scheduler, transcription_svc, localization_svc) =
                 tauri::async_runtime::block_on(async move {
@@ -177,6 +181,18 @@ pub fn run() {
                 preview_server.clone(),
             );
             tauri::async_runtime::block_on(export_svc.register_handlers());
+            let model_manager_svc = ModelManagerService::new(
+                db.clone(),
+                Arc::clone(&task_scheduler),
+                Arc::clone(&worker),
+                models_dir_for_mgr,
+            );
+            let voice_profile_svc = VoiceProfileService::new(
+                db.clone(),
+                Arc::clone(&worker),
+                preview_server.clone(),
+                voices_dir_for_svc,
+            );
             let pipeline_svc = PipelineService::new(
                 db.clone(),
                 Arc::clone(&task_scheduler),
@@ -201,6 +217,8 @@ pub fn run() {
             app.manage(localization_svc);
             app.manage(studio_svc);
             app.manage(export_svc);
+            app.manage(model_manager_svc);
+            app.manage(voice_profile_svc);
             app.manage(pipeline_svc);
 
             tauri::async_runtime::spawn(async move {
@@ -295,6 +313,22 @@ pub fn run() {
             commands::pipeline::get_auto_dub_status,
             commands::pipeline::resume_auto_dub_pipeline,
             commands::pipeline::cancel_auto_dub_pipeline,
+            commands::models::list_model_catalog,
+            commands::models::install_voxpocket_model,
+            commands::models::verify_voxpocket_model,
+            commands::models::load_voxpocket_model,
+            commands::models::remove_installed_model,
+            commands::voices::list_voice_profiles,
+            commands::voices::upsert_voice_profile,
+            commands::voices::delete_voice_profile,
+            commands::voices::inspect_voice_reference,
+            commands::voices::prepare_voice_reference,
+            commands::voices::preview_voxpocket_voice,
+            commands::voices::export_voice_profile,
+            commands::voices::import_voice_profile,
+            commands::voices::list_pronunciation_entries,
+            commands::voices::upsert_pronunciation_entry,
+            commands::voices::delete_pronunciation_entry,
         ])
         .build(tauri::generate_context!())
         .expect("error while building XakuStudio Tauri application")

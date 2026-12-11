@@ -1,10 +1,12 @@
 pub mod export;
 pub mod localization;
+pub mod models;
 pub mod pipeline;
 pub mod projects;
 pub mod studio;
 pub mod subtitles;
 pub mod transcription;
+pub mod voices;
 
 /// Return current UTC timestamp formatted as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`),
 /// matching SQLite `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` for consistent sorting.

@@ -331,6 +331,26 @@ impl LocalizationService {
             .and_then(Value::as_i64)
             .unwrap_or(0);
 
+        let profile = if let Some(pid) = settings.get("voice_profile_id").and_then(Value::as_str) {
+            self.db.get_voice_profile(pid).await?
+        } else {
+            self.db.get_voice_profile(&voice_id).await?
+        };
+        let pron_entries: Vec<Value> = self
+            .db
+            .list_pronunciation_entries(Some(&project.id))
+            .await?
+            .into_iter()
+            .filter(|e| e.enabled != 0)
+            .map(|e| json!({ "term": e.term, "replacement": e.replacement, "enabled": true }))
+            .collect();
+
+        let eff_style = segments_all
+            .emotion_override
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| segments_all.emotion_est.clone());
+
         let dialogue_dir = Path::new(&project.root_path).join("generated/dialogue");
         tokio::fs::create_dir_all(&dialogue_dir)
             .await
@@ -346,10 +366,21 @@ impl LocalizationService {
                     "task_type": "tts.synthesize",
                     "payload": {
                         "text": segments_all.translated_text,
+                        "language": project.target_lang,
+                        "provider_id": speaker.voice_provider_id,
                         "voice_id": voice_id,
                         "output_path": out_wav.to_string_lossy(),
                         "speed_ratio": speed_ratio,
                         "pitch_hz_delta": pitch_hz_delta,
+                        "reference_wav_path": profile.as_ref().and_then(|p| p.reference_audio_path.clone()),
+                        "reference_transcript": profile.as_ref().map(|p| p.reference_transcript.clone()),
+                        "authorization_confirmed": profile.as_ref().is_some_and(|p| p.authorization_confirmed != 0),
+                        "style": eff_style,
+                        "style_instruction": segments_all.style_instruction,
+                        "cfg_value": settings.get("cfg_value").and_then(Value::as_f64).unwrap_or(2.0),
+                        "inference_timesteps": settings.get("inference_timesteps").and_then(Value::as_i64).unwrap_or(10),
+                        "seed": settings.get("seed").and_then(Value::as_i64).unwrap_or(0),
+                        "pronunciation_entries": pron_entries,
                     }
                 }),
                 None,
@@ -406,6 +437,18 @@ impl LocalizationService {
             .await
             .map_err(|e| format!("Failed to create generated/dialogue directory: {e}"))?;
 
+        let pron_entries: Vec<Value> = self
+            .db
+            .list_pronunciation_entries(Some(project_id))
+            .await?
+            .into_iter()
+            .filter(|e| e.enabled != 0)
+            .map(|e| json!({ "term": e.term, "replacement": e.replacement, "enabled": true }))
+            .collect();
+        let profiles = self.db.list_voice_profiles().await?;
+        let profile_map: HashMap<String, _> = profiles.into_iter().map(|p| (p.id.clone(), p)).collect();
+
+        let mut uses_local_gpu = false;
         let mut items: Vec<Value> = Vec::new();
         for seg in &segments {
             if seg.translated_text.trim().is_empty() {
@@ -430,14 +473,39 @@ impl LocalizationService {
                 .get("pitch_hz_delta")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
+            let prof = settings
+                .get("voice_profile_id")
+                .and_then(Value::as_str)
+                .and_then(|id| profile_map.get(id))
+                .or_else(|| profile_map.get(voice_id));
+            if sp.voice_provider_id.as_deref() == Some("voxpocket-v6.3")
+                || voice_id.starts_with("voxpocket:")
+            {
+                uses_local_gpu = true;
+            }
+            let eff_style = seg
+                .emotion_override
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| seg.emotion_est.clone());
             let out_wav = dialogue_dir.join(format!("{}.wav", seg.id));
             items.push(json!({
                 "segment_id": seg.id,
                 "text": seg.translated_text,
+                "language": project.target_lang,
+                "provider_id": sp.voice_provider_id,
                 "voice_id": voice_id,
                 "output_path": out_wav.to_string_lossy(),
                 "speed_ratio": speed_ratio,
                 "pitch_hz_delta": pitch_hz_delta,
+                "reference_wav_path": prof.and_then(|p| p.reference_audio_path.clone()),
+                "reference_transcript": prof.map(|p| p.reference_transcript.clone()),
+                "authorization_confirmed": prof.is_some_and(|p| p.authorization_confirmed != 0),
+                "style": eff_style,
+                "style_instruction": seg.style_instruction,
+                "cfg_value": settings.get("cfg_value").and_then(Value::as_f64).unwrap_or(2.0),
+                "inference_timesteps": settings.get("inference_timesteps").and_then(Value::as_i64).unwrap_or(10),
+                "seed": settings.get("seed").and_then(Value::as_i64).unwrap_or(0),
             }));
         }
 
@@ -455,8 +523,15 @@ impl LocalizationService {
             NewTaskSpec {
                 id: tts_id.clone(),
                 task_type: "tts.synthesize".to_string(),
-                resource_class: ResourceClass::NetworkIo,
-                input_json: json!({ "items": items }),
+                resource_class: if uses_local_gpu {
+                    ResourceClass::GpuHeavy
+                } else {
+                    ResourceClass::NetworkIo
+                },
+                input_json: json!({
+                    "items": items,
+                    "pronunciation_entries": pron_entries,
+                }),
                 depends_on: vec![],
                 max_retries: 1,
             },
