@@ -1,37 +1,50 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DialogueSegmentRecord, SpeakerRecord } from "@xakustudio/shared";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
+  Download,
   GitMerge,
   Languages,
+  Layers,
   Play,
   Plus,
+  RefreshCw,
+  Replace,
   Scissors,
   Sparkles,
+  Upload,
   UserCheck,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
+import { VirtualList } from "@/components/ui/VirtualList";
 import { OneClickPipelinePanel } from "@/features/transcription/OneClickPipelinePanel";
 import { TranslationPanel } from "@/features/translation/TranslationPanel";
 import {
   createSpeaker,
+  exportTranscript,
   getProjectSummary,
   getTranscript,
+  importTranscript,
   isTauriRuntime,
   listProjects,
   listProvidersStatus,
+  mergeSegments,
   mergeSpeakers,
   renameSpeaker,
+  retranscribeSegment,
+  searchReplaceTranscript,
   setSpeakerVoicePresentation,
   splitSegment,
   startTranscription,
   subscribeTaskUpdates,
   updateSegmentSpeaker,
   updateSegmentText,
+  updateSegmentTimestamps,
 } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 
@@ -70,10 +83,19 @@ export function TranscriptionView() {
     "transcript"
   );
   const [modelSize, setModelSize] = useState("auto");
+  const [sttLanguage, setSttLanguage] = useState("auto");
   const [newSpeakerName, setNewSpeakerName] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [draftTexts, setDraftTexts] = useState<Record<string, string>>({});
   const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
+  const [searchTerm, setSearchTerm] = useState("");
+  const [replaceTerm, setReplaceTerm] = useState("");
+  const [matchCase, setMatchCase] = useState(false);
+  const [editingTimeSegId, setEditingTimeSegId] = useState<string | null>(null);
+  const [startMsDraft, setStartMsDraft] = useState(0);
+  const [endMsDraft, setEndMsDraft] = useState(0);
+  const [exportedText, setExportedText] = useState<string | null>(null);
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   useEffect(() => {
@@ -144,12 +166,61 @@ export function TranscriptionView() {
   });
 
   const startMutation = useMutation({
-    mutationFn: () => startTranscription(activeProjectId!, modelSize),
+    mutationFn: () =>
+      startTranscription(
+        activeProjectId!,
+        modelSize,
+        sttLanguage === "auto" ? undefined : sttLanguage
+      ),
     onSuccess: () => {
       setErrorMsg(null);
       queryClient.invalidateQueries({
         queryKey: ["transcript", activeProjectId],
       });
+    },
+    onError: (err) => setErrorMsg(String(err)),
+  });
+
+  const retranscribeSegMutation = useMutation({
+    mutationFn: (segmentId: string) =>
+      retranscribeSegment({
+        projectId: activeProjectId!,
+        segmentId,
+        modelSize,
+        language: sttLanguage === "auto" ? undefined : sttLanguage,
+      }),
+    onSuccess: () => {
+      setNoticeMsg("Queued selective retranscription for segment.");
+      queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
+    },
+    onError: (err) => setErrorMsg(String(err)),
+  });
+
+  const mergeSegMutation = useMutation({
+    mutationFn: ({ a, b }: { a: string; b: string }) => mergeSegments(a, b),
+    onSuccess: () => {
+      setNoticeMsg("Merged segments cleanly.");
+      queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
+    },
+    onError: (err) => setErrorMsg(String(err)),
+  });
+
+  const searchReplaceMutation = useMutation({
+    mutationFn: () =>
+      searchReplaceTranscript(activeProjectId!, searchTerm, replaceTerm, matchCase),
+    onSuccess: (count) => {
+      setNoticeMsg(`Replaced matches across ${count} segment(s).`);
+      queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
+    },
+    onError: (err) => setErrorMsg(String(err)),
+  });
+
+  const saveTimestampsMutation = useMutation({
+    mutationFn: ({ id, s, e }: { id: string; s: number; e: number }) =>
+      updateSegmentTimestamps(id, s, e),
+    onSuccess: () => {
+      setEditingTimeSegId(null);
+      queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
     },
     onError: (err) => setErrorMsg(String(err)),
   });
@@ -274,6 +345,45 @@ export function TranscriptionView() {
     splitMutation.mutate({ segmentId: seg.id, charIndex });
   }
 
+  async function handleExportTranscript(format: "json" | "txt" | "srt") {
+    if (!inTauri || !activeProjectId) return;
+    try {
+      const content = await exportTranscript(activeProjectId, format);
+      setExportedText(content);
+      setNoticeMsg(`Generated ${format.toUpperCase()} transcript preview below.`);
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  }
+
+  async function handleImportTranscript() {
+    if (!inTauri || !activeProjectId) return;
+    const picked = await open({
+      multiple: false,
+      title: "Import Transcript (JSON / TXT / SRT)",
+      filters: [{ name: "Transcript", extensions: ["json", "txt", "srt"] }],
+    });
+    if (typeof picked !== "string") return;
+    try {
+      const ext = picked.toLowerCase().endsWith(".json")
+        ? "json"
+        : picked.toLowerCase().endsWith(".srt")
+          ? "srt"
+          : "txt";
+      const resp = await fetch(`asset://localhost/${encodeURIComponent(picked)}`);
+      const content = resp.ok ? await resp.text() : "";
+      if (!content.trim()) {
+        setErrorMsg("Could not read selected transcript file or file is empty.");
+        return;
+      }
+      await importTranscript(activeProjectId, ext, content);
+      setNoticeMsg(`Imported ${ext.toUpperCase()} transcript.`);
+      queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -307,6 +417,14 @@ export function TranscriptionView() {
         <Card className="border-red-500/40 bg-red-500/10">
           <CardContent className="pt-4 text-xs text-red-400">
             {errorMsg}
+          </CardContent>
+        </Card>
+      )}
+
+      {noticeMsg && (
+        <Card className="border-primary/40 bg-primary/8">
+          <CardContent className="pt-4 text-xs text-foreground">
+            {noticeMsg}
           </CardContent>
         </Card>
       )}
@@ -403,6 +521,18 @@ export function TranscriptionView() {
               <option value="large-v3-turbo">Model: large-v3-turbo</option>
             </select>
 
+            <select
+              aria-label="Source speech language"
+              value={sttLanguage}
+              onChange={(e) => setSttLanguage(e.target.value)}
+              className="rounded-lg border border-border bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground"
+            >
+              <option value="auto">Language: Auto Detect</option>
+              <option value="zh">Chinese (zh)</option>
+              <option value="en">English (en)</option>
+              <option value="km">Khmer (km)</option>
+            </select>
+
             <Button
               size="sm"
               disabled={
@@ -413,7 +543,100 @@ export function TranscriptionView() {
               <Play className="h-3.5 w-3.5" />
               {isRunning ? "Processing..." : "Transcribe & Detect Speakers"}
             </Button>
+
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri || !activeProjectId}
+                onClick={handleImportTranscript}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri || !activeProjectId || segments.length === 0}
+                onClick={() => handleExportTranscript("srt")}
+              >
+                <Download className="h-3.5 w-3.5" />
+                SRT
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri || !activeProjectId || segments.length === 0}
+                onClick={() => handleExportTranscript("json")}
+              >
+                JSON
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri || !activeProjectId || segments.length === 0}
+                onClick={() => handleExportTranscript("txt")}
+              >
+                TXT
+              </Button>
+            </div>
       </div>
+
+      {segments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-elevated/40 p-2.5 text-xs">
+          <Replace className="h-3.5 w-3.5 text-primary" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Find in transcript..."
+            className="w-44 rounded border border-border bg-surface px-2 py-1"
+          />
+          <input
+            type="text"
+            value={replaceTerm}
+            onChange={(e) => setReplaceTerm(e.target.value)}
+            placeholder="Replace with..."
+            className="w-44 rounded border border-border bg-surface px-2 py-1"
+          />
+          <label className="flex items-center gap-1 text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={matchCase}
+              onChange={(e) => setMatchCase(e.target.checked)}
+              className="accent-primary"
+            />
+            Match case
+          </label>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!inTauri || !searchTerm || searchReplaceMutation.isPending}
+            onClick={() => searchReplaceMutation.mutate()}
+          >
+            Replace All
+          </Button>
+        </div>
+      )}
+
+      {exportedText !== null && (
+        <Card>
+          <CardHeader className="flex-row items-center justify-between">
+            <CardTitle>Exported Transcript</CardTitle>
+            <Button size="sm" variant="ghost" onClick={() => setExportedText(null)}>
+              Close
+            </Button>
+          </CardHeader>
+          <CardContent>
+            <textarea
+              readOnly
+              rows={6}
+              value={exportedText}
+              className="w-full rounded border border-border bg-surface p-2 font-mono text-xs"
+            />
+          </CardContent>
+        </Card>
+      )}
       {hfMissing && (
         <Card className="border-amber-500/40 bg-amber-500/5">
           <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-4 text-xs text-amber-200">
@@ -582,85 +805,170 @@ export function TranscriptionView() {
                 <strong>Transcribe & Detect Speakers</strong>.
               </div>
             ) : (
-              segments.map((seg) => {
-                const draft = draftTexts[seg.id] ?? seg.source_text;
-                const isEdited = seg.source_text !== seg.source_text_original;
-                return (
-                  <div
-                    key={seg.id}
-                    className="space-y-2 rounded-md border border-border bg-surface-elevated/40 p-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-                        <span>#{seg.segment_index + 1}</span>
-                        <span>
-                          {formatMs(seg.start_ms)} → {formatMs(seg.end_ms)}
-                        </span>
-                        {isEdited && <Badge tone="primary">edited</Badge>}
+              <VirtualList
+                items={segments}
+                itemHeight={170}
+                containerHeight={560}
+                className="space-y-3"
+                getKey={(seg) => seg.id}
+                renderItem={(seg, idx) => {
+                  const draft = draftTexts[seg.id] ?? seg.source_text;
+                  const isEdited = seg.source_text !== seg.source_text_original;
+                  const nextSeg = segments[idx + 1];
+                  const isEditingTime = editingTimeSegId === seg.id;
+                  return (
+                    <div className="space-y-2 rounded-md border border-border bg-surface-elevated/40 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                          <span>#{seg.segment_index + 1}</span>
+                          {isEditingTime ? (
+                            <span className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                value={startMsDraft}
+                                onChange={(e) => setStartMsDraft(Number(e.target.value))}
+                                className="w-20 rounded border border-border bg-surface px-1 py-0.5 text-[11px]"
+                              />
+                              <span>→</span>
+                              <input
+                                type="number"
+                                value={endMsDraft}
+                                onChange={(e) => setEndMsDraft(Number(e.target.value))}
+                                className="w-20 rounded border border-border bg-surface px-1 py-0.5 text-[11px]"
+                              />
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  saveTimestampsMutation.mutate({
+                                    id: seg.id,
+                                    s: startMsDraft,
+                                    e: endMsDraft,
+                                  })
+                                }
+                              >
+                                Save
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setEditingTimeSegId(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              title="Click to adjust timestamps (ms)"
+                              onClick={() => {
+                                setEditingTimeSegId(seg.id);
+                                setStartMsDraft(seg.start_ms);
+                                setEndMsDraft(seg.end_ms);
+                              }}
+                              className="underline decoration-dotted hover:text-foreground cursor-pointer"
+                            >
+                              {formatMs(seg.start_ms)} → {formatMs(seg.end_ms)}
+                            </button>
+                          )}
+                          {seg.confidence != null && (
+                            <Badge tone={seg.confidence >= 0.75 ? "success" : "warning"}>
+                              {Math.round(seg.confidence * 100)}% conf
+                            </Badge>
+                          )}
+                          {Boolean(seg.is_overlapping) && (
+                            <Badge tone="warning">overlap</Badge>
+                          )}
+                          {isEdited && <Badge tone="primary">edited</Badge>}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label={`Speaker for segment ${seg.segment_index + 1}`}
+                            value={seg.speaker_id ?? ""}
+                            onChange={(e) =>
+                              assignSpeakerMutation.mutate({
+                                segmentId: seg.id,
+                                speakerId: e.target.value || null,
+                              })
+                            }
+                            className="rounded border border-border bg-surface px-2 py-1 text-xs"
+                          >
+                            <option value="">Unassigned</option>
+                            {speakers.map((sp) => (
+                              <option key={sp.id} value={sp.id}>
+                                {sp.display_name}
+                              </option>
+                            ))}
+                          </select>
+
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            title="Retranscribe only this time range"
+                            disabled={!inTauri || retranscribeSegMutation.isPending}
+                            onClick={() => retranscribeSegMutation.mutate(seg.id)}
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            title="Split segment at cursor position"
+                            disabled={splitMutation.isPending}
+                            onClick={() => handleSplit(seg)}
+                          >
+                            <Scissors className="h-3 w-3" />
+                            Split
+                          </Button>
+
+                          {nextSeg && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Merge with next segment"
+                              disabled={mergeSegMutation.isPending}
+                              onClick={() =>
+                                mergeSegMutation.mutate({ a: seg.id, b: nextSeg.id })
+                              }
+                            >
+                              <Layers className="h-3 w-3" />
+                              Merge Next
+                            </Button>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <select
-                          aria-label={`Speaker for segment ${seg.segment_index + 1}`}
-                          value={seg.speaker_id ?? ""}
-                          onChange={(e) =>
-                            assignSpeakerMutation.mutate({
-                              segmentId: seg.id,
-                              speakerId: e.target.value || null,
-                            })
-                          }
-                          className="rounded border border-border bg-surface px-2 py-1 text-xs"
-                        >
-                          <option value="">Unassigned</option>
-                          {speakers.map((sp) => (
-                            <option key={sp.id} value={sp.id}>
-                              {sp.display_name}
-                            </option>
-                          ))}
-                        </select>
-
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          title="Split segment at cursor position"
-                          disabled={splitMutation.isPending}
-                          onClick={() => handleSplit(seg)}
-                        >
-                          <Scissors className="h-3 w-3" />
-                          Split
-                        </Button>
-                      </div>
-                    </div>
-
-                    <textarea
-                      ref={(el) => {
-                        textareaRefs.current[seg.id] = el;
-                      }}
-                      rows={2}
-                      value={draft}
-                      onChange={(e) =>
-                        setDraftTexts((prev) => ({
-                          ...prev,
-                          [seg.id]: e.target.value,
-                        }))
-                      }
-                      onBlur={() => {
-                        if (draft !== seg.source_text) {
-                          saveTextMutation.mutate({ id: seg.id, text: draft });
+                      <textarea
+                        ref={(el) => {
+                          textareaRefs.current[seg.id] = el;
+                        }}
+                        rows={2}
+                        value={draft}
+                        onChange={(e) =>
+                          setDraftTexts((prev) => ({
+                            ...prev,
+                            [seg.id]: e.target.value,
+                          }))
                         }
-                      }}
-                      className="w-full rounded border border-border bg-surface px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-                    />
+                        onBlur={() => {
+                          if (draft !== seg.source_text) {
+                            saveTextMutation.mutate({ id: seg.id, text: draft });
+                          }
+                        }}
+                        className="w-full rounded border border-border bg-surface px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
+                      />
 
-                    {isEdited && (
-                      <div className="text-[11px] text-muted-foreground">
-                        Original AI transcript:{" "}
-                        <span className="italic">{seg.source_text_original}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+                      {isEdited && (
+                        <div className="text-[11px] text-muted-foreground">
+                          Original AI transcript:{" "}
+                          <span className="italic">{seg.source_text_original}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }}
+              />
             )}
           </CardContent>
         </Card>
