@@ -15,6 +15,19 @@ dependencies = [
   "google-genai>=3.6.0,<4",
   "edge-tts>=7.0,<8",
   "pydantic>=2.10,<3",
+  "transformers>=4.46,<5",
+  "safetensors>=0.4",
+  "huggingface-hub>=0.26",
+  "einops>=0.8",
+  "soundfile>=0.12",
+  "soxr>=0.5",
+  "scipy>=1.14",
+  "inflect>=7",
+  "addict>=2.4",
+  "khmer-nltk>=1.6",
+  "rapidocr-onnxruntime>=1.4",
+  "onnxruntime>=1.19",
+  "regex>=2024.11,<2026.12.10",
 ]
 
 [[tool.uv.index]]
