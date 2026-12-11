@@ -7,17 +7,23 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::core::projects::sanitize_folder_name;
-use crate::core::subtitles::{generate_ass, generate_srt, generate_vtt};
+use crate::core::subtitles::{
+    generate_ass, generate_srt, generate_vtt, list_system_khmer_fonts, parse_subtitle_content,
+    KhmerFontInfo,
+};
 use crate::database::{
-    AppDatabase, DialogueSegmentRecord, MediaAssetRecord, SubtitleRecord, TaskRecord,
+    AppDatabase, AudioClipRecord, AudioTrackRecord, DialogueSegmentRecord, MediaAssetRecord,
+    SubtitleMaskRecord, SubtitleRecord, TaskRecord,
 };
 use crate::media::ffmpeg::{
-    compute_wav_waveform_peaks, mix_dubbed_audio_track, prepare_synced_segment_wav,
-    probe_media_engine, render_dialogue_bus_wav, AudioMixConfig, PlacedDialogueClip,
+    apply_audio_dsp_and_export, compute_wav_waveform_peaks, extract_embedded_subtitle_stream,
+    generate_video_proxy, mix_dubbed_audio_track, prepare_synced_segment_wav, probe_media_engine,
+    render_dialogue_bus_wav, AudioDspConfig, AudioMixConfig, PlacedDialogueClip,
 };
 use crate::media::ffprobe::inspect_media;
 use crate::media::preview_server::MediaPreviewServer;
 use crate::scheduler::{NativeTaskHandler, NewTaskSpec, ResourceClass, TaskScheduler};
+use crate::worker::WorkerManager;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncedSegmentAudioResult {
@@ -104,6 +110,7 @@ pub struct StudioService {
     db: AppDatabase,
     preview_server: MediaPreviewServer,
     scheduler: Option<Arc<TaskScheduler>>,
+    worker: Option<Arc<WorkerManager>>,
 }
 
 impl StudioService {
@@ -112,6 +119,7 @@ impl StudioService {
             db,
             preview_server,
             scheduler: None,
+            worker: None,
         }
     }
 
@@ -124,6 +132,21 @@ impl StudioService {
             db,
             preview_server,
             scheduler: Some(scheduler),
+            worker: None,
+        })
+    }
+
+    pub fn with_worker(
+        db: AppDatabase,
+        scheduler: Arc<TaskScheduler>,
+        worker: Arc<WorkerManager>,
+        preview_server: MediaPreviewServer,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            preview_server,
+            scheduler: Some(scheduler),
+            worker: Some(worker),
         })
     }
 
@@ -147,6 +170,16 @@ impl StudioService {
         &self,
         project_id: &str,
         device: Option<String>,
+    ) -> Result<Vec<TaskRecord>, String> {
+        self.separate_project_audio_ex(project_id, device, false)
+            .await
+    }
+
+    pub async fn separate_project_audio_ex(
+        &self,
+        project_id: &str,
+        device: Option<String>,
+        four_stems: bool,
     ) -> Result<Vec<TaskRecord>, String> {
         let scheduler = self
             .scheduler
@@ -174,6 +207,9 @@ impl StudioService {
             .map_err(|e| format!("Failed to create generated/audio dir: {e}"))?;
         let bgm_path = audio_dir.join("bgm_48k.wav");
         let vocals_path = audio_dir.join("vocals_48k.wav");
+        let drums_path = audio_dir.join("drums_48k.wav");
+        let bass_path = audio_dir.join("bass_48k.wav");
+        let other_path = audio_dir.join("other_48k.wav");
 
         let run_id = Uuid::new_v4().to_string();
         let sep_id = Uuid::new_v4().to_string();
@@ -188,6 +224,10 @@ impl StudioService {
                     "audio_path": source_audio.file_path,
                     "bgm_output_path": bgm_path.to_string_lossy(),
                     "vocals_output_path": vocals_path.to_string_lossy(),
+                    "separate_four_stems": four_stems,
+                    "drums_output_path": drums_path.to_string_lossy(),
+                    "bass_output_path": bass_path.to_string_lossy(),
+                    "other_output_path": other_path.to_string_lossy(),
                     "device": device.unwrap_or_else(|| "auto".to_string()),
                     "unload_after": true,
                 }),
@@ -202,6 +242,9 @@ impl StudioService {
                     "project_id": project_id,
                     "bgm_path": bgm_path.to_string_lossy(),
                     "vocals_path": vocals_path.to_string_lossy(),
+                    "drums_path": if four_stems { Some(drums_path.to_string_lossy().into_owned()) } else { None },
+                    "bass_path": if four_stems { Some(bass_path.to_string_lossy().into_owned()) } else { None },
+                    "other_path": if four_stems { Some(other_path.to_string_lossy().into_owned()) } else { None },
                 }),
                 depends_on: vec![sep_id],
                 max_retries: 0,
@@ -837,6 +880,406 @@ impl StudioService {
             content,
         })
     }
+
+    pub async fn export_project_audio(
+        &self,
+        project_id: &str,
+        source_kind: &str,
+        format: &str,
+        dsp: AudioDspConfig,
+        speaker_id: Option<String>,
+    ) -> Result<Value, String> {
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+        let fmt = match format.trim().to_ascii_lowercase().as_str() {
+            "mp3" | "aac" | "flac" => format.trim().to_ascii_lowercase(),
+            _ => "wav".to_string(),
+        };
+        let assets = self.db.list_media_assets(project_id).await?;
+        let exports_dir = Path::new(&project.root_path).join("exports/audio");
+        tokio::fs::create_dir_all(&exports_dir)
+            .await
+            .map_err(|e| format!("Failed to create audio export dir: {e}"))?;
+
+        let temp_wav = exports_dir.join(format!("_src_{}.wav", Uuid::new_v4()));
+        let input_path: PathBuf = if source_kind == "speaker_track" {
+            let sid = speaker_id.ok_or_else(|| "speaker_id is required for character track export".to_string())?;
+            let segments = self.db.list_dialogue_segments(project_id).await?;
+            let total_duration_ms = assets
+                .iter()
+                .find(|a| a.role == "source_video" || a.role == "extracted_audio_mix")
+                .and_then(|a| a.duration_ms)
+                .unwrap_or_else(|| segments.iter().map(|s| s.end_ms).max().unwrap_or(5000));
+            let mut clips = Vec::new();
+            for s in segments {
+                if s.speaker_id.as_deref() == Some(&sid) {
+                    if let Some(ref p) = s.tts_audio_path {
+                        let pb = PathBuf::from(p);
+                        if pb.is_file() {
+                            clips.push(PlacedDialogueClip {
+                                path: pb,
+                                start_ms: s.start_ms,
+                            });
+                        }
+                    }
+                }
+            }
+            if clips.is_empty() {
+                return Err("No synthesized dialogue clips found for this speaker/character".to_string());
+            }
+            render_dialogue_bus_wav(&clips, total_duration_ms, &temp_wav).await?;
+            temp_wav.clone()
+        } else {
+            let target_role = match source_kind {
+                "dialogue_bus" => "dubbed_dialogue_bus",
+                "bgm_stem" => "separated_bgm_stem",
+                "vocals_stem" => "separated_vocals_stem",
+                "drums_stem" => "separated_drums_stem",
+                "bass_stem" => "separated_bass_stem",
+                "other_stem" => "separated_other_stem",
+                "original" => "extracted_audio_mix",
+                _ => "dubbed_audio_mix",
+            };
+            let asset = assets
+                .iter()
+                .find(|a| a.role == target_role)
+                .ok_or_else(|| format!("Audio asset '{target_role}' is not generated yet"))?;
+            PathBuf::from(&asset.file_path)
+        };
+
+        let slug = sanitize_folder_name(&project.name).unwrap_or_else(|_| "audio".to_string());
+        let out_file = exports_dir.join(format!("{slug}_{source_kind}.{fmt}"));
+        let apply_res = apply_audio_dsp_and_export(&input_path, &out_file, &fmt, &dsp).await;
+        if temp_wav.exists() {
+            let _ = tokio::fs::remove_file(&temp_wav).await;
+        }
+        apply_res?;
+
+        let aid = format!("audio-export-{}-{}", project_id, Uuid::new_v4());
+        self.preview_server.register_asset(&aid, out_file.clone()).await;
+        Ok(json!({
+            "file_path": out_file.to_string_lossy(),
+            "format": fmt,
+            "source_kind": source_kind,
+            "preview_url": self.preview_server.url_for(&aid),
+        }))
+    }
+
+    pub async fn generate_video_proxy(&self, project_id: &str) -> Result<Value, String> {
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+        let assets = self.db.list_media_assets(project_id).await?;
+        let source_video = assets
+            .iter()
+            .find(|a| a.role == "source_video")
+            .ok_or_else(|| "Missing source_video asset".to_string())?;
+        let proxy_path = Path::new(&project.root_path).join("generated/proxies/preview_720p.mp4");
+        generate_video_proxy(Path::new(&source_video.file_path), &proxy_path).await?;
+        let info = inspect_media(&proxy_path).await?;
+        self.db
+            .upsert_media_asset_by_role(&MediaAssetRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                role: "preview_proxy".to_string(),
+                file_path: proxy_path.to_string_lossy().into_owned(),
+                duration_ms: Some(info.duration_ms),
+                width: info.video.as_ref().map(|v| v.width),
+                height: info.video.as_ref().map(|v| v.height),
+                metadata_json: "{}".to_string(),
+                created_at: unix_now_tag(),
+                ..Default::default()
+            })
+            .await?;
+        let aid = format!("video-proxy-{project_id}");
+        self.preview_server.register_asset(&aid, proxy_path.clone()).await;
+        Ok(json!({
+            "file_path": proxy_path.to_string_lossy(),
+            "preview_url": self.preview_server.url_for(&aid),
+            "duration_ms": info.duration_ms,
+        }))
+    }
+
+    pub async fn detect_burned_in_subtitles(
+        &self,
+        project_id: &str,
+        sample_fps: Option<f64>,
+        regions: Option<Vec<Value>>,
+    ) -> Result<Vec<SubtitleRecord>, String> {
+        let worker = self
+            .worker
+            .as_ref()
+            .ok_or_else(|| "WorkerManager not attached to StudioService".to_string())?;
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+        let assets = self.db.list_media_assets(project_id).await?;
+        let source_video = assets
+            .iter()
+            .find(|a| a.role == "source_video")
+            .ok_or_else(|| "Import a source video before running burned-in OCR".to_string())?;
+
+        let ocr_dir = Path::new(&project.root_path).join("generated/ocr");
+        tokio::fs::create_dir_all(&ocr_dir)
+            .await
+            .map_err(|e| format!("Failed to create ocr dir: {e}"))?;
+        let out_json = ocr_dir.join("burned_in_ocr.json");
+
+        let mut payload = json!({
+            "video_path": source_video.file_path,
+            "output_path": out_json.to_string_lossy(),
+            "sample_fps": sample_fps.unwrap_or(2.0),
+        });
+        if let Some(regs) = regions {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("regions".into(), Value::Array(regs));
+            }
+        }
+
+        let res = worker
+            .call_rpc_with_timeout(
+                "task.run",
+                json!({
+                    "task_id": Uuid::new_v4().to_string(),
+                    "task_type": "ocr.detect_subtitles",
+                    "payload": payload,
+                }),
+                None,
+            )
+            .await
+            .map_err(|e| format!("[{}] {}", e.code, e.message))?;
+
+        let empty_arr = json!([]);
+        let raw_cues = res
+            .get("output")
+            .and_then(|o| o.get("cues"))
+            .unwrap_or(&empty_arr)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+
+        let styles = self.db.list_subtitle_styles(Some(project_id)).await?;
+        let default_style = styles.first().map(|s| s.id.clone());
+        let cues: Vec<SubtitleRecord> = raw_cues
+            .into_iter()
+            .filter_map(|c| {
+                let text = c.get("text").and_then(Value::as_str)?.trim().to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(SubtitleRecord {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: project_id.to_string(),
+                    segment_id: None,
+                    start_ms: c.get("start_ms").and_then(Value::as_i64).unwrap_or(0),
+                    end_ms: c.get("end_ms").and_then(Value::as_i64).unwrap_or(1000),
+                    text,
+                    style_id: default_style.clone(),
+                    position_override_json: c.get("bbox").map(|b| b.to_string()),
+                    ..Default::default()
+                })
+            })
+            .collect();
+
+        if !cues.is_empty() {
+            self.db.replace_subtitles(project_id, &cues).await?;
+        }
+        self.db.list_subtitles(project_id).await
+    }
+
+    pub async fn preview_subtitle_mask(
+        &self,
+        project_id: &str,
+        time_ms: i64,
+        masks: Vec<SubtitleMaskRecord>,
+    ) -> Result<Value, String> {
+        let worker = self
+            .worker
+            .as_ref()
+            .ok_or_else(|| "WorkerManager not attached to StudioService".to_string())?;
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+        let assets = self.db.list_media_assets(project_id).await?;
+        let source_video = assets
+            .iter()
+            .find(|a| a.role == "source_video")
+            .ok_or_else(|| "Missing source_video asset".to_string())?;
+
+        let prev_dir = Path::new(&project.root_path).join("generated/ocr/preview");
+        tokio::fs::create_dir_all(&prev_dir)
+            .await
+            .map_err(|e| format!("Failed to create mask preview dir: {e}"))?;
+        let before_path = prev_dir.join("mask_before.png");
+        let after_path = prev_dir.join("mask_after.png");
+
+        let mask_vals: Vec<Value> = masks
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "x": m.x,
+                    "y": m.y,
+                    "width": m.width,
+                    "height": m.height,
+                    "mode": m.mode,
+                    "color": m.color,
+                    "blur_strength": m.blur_strength,
+                    "enabled": m.enabled != 0,
+                })
+            })
+            .collect();
+
+        let res = worker
+            .call_rpc_with_timeout(
+                "task.run",
+                json!({
+                    "task_id": Uuid::new_v4().to_string(),
+                    "task_type": "ocr.preview_mask",
+                    "payload": {
+                        "video_path": source_video.file_path,
+                        "time_ms": time_ms,
+                        "masks": mask_vals,
+                        "before_path": before_path.to_string_lossy(),
+                        "after_path": after_path.to_string_lossy(),
+                    }
+                }),
+                None,
+            )
+            .await
+            .map_err(|e| format!("[{}] {}", e.code, e.message))?;
+
+        let before_id = format!("mask-before-{project_id}-{}", Uuid::new_v4());
+        let after_id = format!("mask-after-{project_id}-{}", Uuid::new_v4());
+        self.preview_server.register_asset(&before_id, before_path).await;
+        self.preview_server.register_asset(&after_id, after_path).await;
+
+        Ok(json!({
+            "before_url": self.preview_server.url_for(&before_id),
+            "after_url": self.preview_server.url_for(&after_id),
+            "experimental_inpaint_used": res
+                .get("output")
+                .and_then(|o| o.get("experimental_inpaint_used"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }))
+    }
+
+    pub async fn extract_embedded_subtitle(
+        &self,
+        project_id: &str,
+        stream_index: i64,
+    ) -> Result<Vec<SubtitleRecord>, String> {
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+        let assets = self.db.list_media_assets(project_id).await?;
+        let source_video = assets
+            .iter()
+            .find(|a| a.role == "source_video")
+            .ok_or_else(|| "Missing source_video asset".to_string())?;
+        let out_srt = Path::new(&project.root_path)
+            .join(format!("assets/subtitles/embedded_stream_{stream_index}.srt"));
+        extract_embedded_subtitle_stream(Path::new(&source_video.file_path), stream_index, &out_srt)
+            .await?;
+        let content = tokio::fs::read_to_string(&out_srt)
+            .await
+            .map_err(|e| format!("Failed to read extracted SRT: {e}"))?;
+        self.import_subtitles(project_id, "srt", &content, None).await
+    }
+
+    pub async fn import_subtitles(
+        &self,
+        project_id: &str,
+        format: &str,
+        content: &str,
+        _language: Option<String>,
+    ) -> Result<Vec<SubtitleRecord>, String> {
+        let parsed = parse_subtitle_content(format, content)?;
+        if parsed.is_empty() {
+            return Err("No valid subtitle cues found in imported file".to_string());
+        }
+        let styles = self.db.list_subtitle_styles(Some(project_id)).await?;
+        let style_id = styles.first().map(|s| s.id.clone());
+        let records: Vec<SubtitleRecord> = parsed
+            .into_iter()
+            .map(|(s, e, text)| SubtitleRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                segment_id: None,
+                start_ms: s,
+                end_ms: e,
+                text,
+                style_id: style_id.clone(),
+                ..Default::default()
+            })
+            .collect();
+        self.db.replace_subtitles(project_id, &records).await?;
+        if let Ok(Some(proj)) = self.db.get_project(project_id).await {
+            let _ = self
+                .refresh_preview_vtt(project_id, Path::new(&proj.root_path), &records)
+                .await;
+        }
+        self.db.list_subtitles(project_id).await
+    }
+
+    pub fn list_khmer_fonts() -> Vec<KhmerFontInfo> {
+        list_system_khmer_fonts()
+    }
+
+    pub async fn list_audio_tracks(&self, project_id: &str) -> Result<Vec<AudioTrackRecord>, String> {
+        self.db.list_audio_tracks(project_id).await
+    }
+
+    pub async fn upsert_audio_track(&self, mut track: AudioTrackRecord) -> Result<AudioTrackRecord, String> {
+        if track.id.trim().is_empty() {
+            track.id = Uuid::new_v4().to_string();
+        }
+        self.db.upsert_audio_track(&track).await?;
+        Ok(track)
+    }
+
+    pub async fn list_audio_clips(&self, project_id: &str) -> Result<Vec<AudioClipRecord>, String> {
+        self.db.list_audio_clips(project_id).await
+    }
+
+    pub async fn upsert_audio_clip(&self, mut clip: AudioClipRecord) -> Result<AudioClipRecord, String> {
+        if clip.id.trim().is_empty() {
+            clip.id = Uuid::new_v4().to_string();
+        }
+        self.db.upsert_audio_clip(&clip).await?;
+        Ok(clip)
+    }
+
+    pub async fn delete_audio_clip(&self, id: &str) -> Result<(), String> {
+        self.db.delete_audio_clip(id).await
+    }
+
+    pub async fn list_subtitle_masks(&self, project_id: &str) -> Result<Vec<SubtitleMaskRecord>, String> {
+        self.db.list_subtitle_masks(project_id).await
+    }
+
+    pub async fn upsert_subtitle_mask(&self, mut mask: SubtitleMaskRecord) -> Result<SubtitleMaskRecord, String> {
+        if mask.id.trim().is_empty() {
+            mask.id = Uuid::new_v4().to_string();
+        }
+        self.db.upsert_subtitle_mask(&mask).await?;
+        Ok(mask)
+    }
+
+    pub async fn delete_subtitle_mask(&self, id: &str) -> Result<(), String> {
+        self.db.delete_subtitle_mask(id).await
+    }
 }
 
 fn parse_mix_config_from_settings(settings_json: &str) -> AudioMixConfig {
@@ -970,6 +1413,34 @@ pub async fn handle_persist_stems(
     let vocals_id = format!("vocals-stem-{project_id}");
     preview.register_asset(&bgm_id, bgm).await;
     preview.register_asset(&vocals_id, vocals).await;
+
+    for (key, role) in [
+        ("drums_path", "separated_drums_stem"),
+        ("bass_path", "separated_bass_stem"),
+        ("other_path", "separated_other_stem"),
+    ] {
+        if let Some(p_str) = input.get(key).and_then(Value::as_str) {
+            let p = PathBuf::from(p_str);
+            if p.is_file() {
+                if let Ok(info) = inspect_media(&p).await {
+                    let _ = db
+                        .upsert_media_asset_by_role(&MediaAssetRecord {
+                            id: Uuid::new_v4().to_string(),
+                            project_id: project_id.to_string(),
+                            role: role.to_string(),
+                            file_path: p_str.to_string(),
+                            duration_ms: Some(info.duration_ms),
+                            audio_channels: info.audio_streams.first().map(|s| s.channels).or(Some(2)),
+                            sample_rate: info.audio_streams.first().map(|s| s.sample_rate).or(Some(48_000)),
+                            metadata_json: "{}".to_string(),
+                            created_at: unix_now_tag(),
+                            ..Default::default()
+                        })
+                        .await;
+                }
+            }
+        }
+    }
 
     Ok(json!({
         "project_id": project_id,

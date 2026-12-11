@@ -41,6 +41,36 @@ impl Default for AudioMixConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubtitleMaskBox {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+    #[serde(default = "default_mask_mode")]
+    pub mode: String,
+    #[serde(default = "default_black")]
+    pub color: String,
+    #[serde(default = "default_blur_strength")]
+    pub blur_strength: i64,
+    #[serde(default)]
+    pub start_ms: Option<i64>,
+    #[serde(default)]
+    pub end_ms: Option<i64>,
+}
+
+fn default_mask_mode() -> String {
+    "blur".to_string()
+}
+
+fn default_black() -> String {
+    "#000000".to_string()
+}
+
+fn default_blur_strength() -> i64 {
+    12
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VideoExportConfig {
     pub encoder: String,
     pub quality_preset: String,
@@ -51,6 +81,34 @@ pub struct VideoExportConfig {
     pub mask_bottom_subtitle_bar: bool,
     pub mask_height_pct: f64,
     pub output_filename: Option<String>,
+    #[serde(default = "default_container")]
+    pub container: String,
+    #[serde(default = "default_video_codec")]
+    pub video_codec: String,
+    #[serde(default = "default_resolution")]
+    pub resolution: String,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub video_bitrate_kbps: Option<u32>,
+    #[serde(default = "default_true")]
+    pub exclude_embedded_subtitles: bool,
+    #[serde(default)]
+    pub target_lang_code: Option<String>,
+    #[serde(default)]
+    pub masks: Vec<SubtitleMaskBox>,
+}
+
+fn default_container() -> String {
+    "mp4".to_string()
+}
+
+fn default_video_codec() -> String {
+    "h264".to_string()
+}
+
+fn default_resolution() -> String {
+    "original".to_string()
 }
 
 impl Default for VideoExportConfig {
@@ -65,6 +123,52 @@ impl Default for VideoExportConfig {
             mask_bottom_subtitle_bar: false,
             mask_height_pct: 0.14,
             output_filename: None,
+            container: "mp4".to_string(),
+            video_codec: "h264".to_string(),
+            resolution: "original".to_string(),
+            fps: None,
+            video_bitrate_kbps: None,
+            exclude_embedded_subtitles: true,
+            target_lang_code: Some("khm".to_string()),
+            masks: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioDspConfig {
+    #[serde(default)]
+    pub noise_reduction: bool,
+    #[serde(default)]
+    pub eq_low_db: f64,
+    #[serde(default)]
+    pub eq_mid_db: f64,
+    #[serde(default)]
+    pub eq_high_db: f64,
+    #[serde(default)]
+    pub compressor: bool,
+    #[serde(default = "default_true")]
+    pub loudnorm: bool,
+    #[serde(default)]
+    pub limiter: bool,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default)]
+    pub pan: f64,
+}
+
+impl Default for AudioDspConfig {
+    fn default() -> Self {
+        Self {
+            noise_reduction: false,
+            eq_low_db: 0.0,
+            eq_mid_db: 0.0,
+            eq_high_db: 0.0,
+            compressor: false,
+            loudnorm: true,
+            limiter: true,
+            gain_db: 0.0,
+            pan: 0.0,
         }
     }
 }
@@ -649,12 +753,25 @@ pub fn escape_ffmpeg_filter_path(path: &Path) -> String {
         .replace('\'', "\\'")
 }
 
+fn ass_filter_expr(ass_path: &Path) -> String {
+    format!("ass='{}'", escape_ffmpeg_filter_path(ass_path))
+}
+
+fn enable_window_expr(start_ms: Option<i64>, end_ms: Option<i64>) -> String {
+    match (start_ms, end_ms) {
+        (Some(s), Some(e)) if e > s => {
+            format!(":enable='between(t,{:.3},{:.3})'", s as f64 / 1000.0, e as f64 / 1000.0)
+        }
+        _ => String::new(),
+    }
+}
+
 fn build_video_export_args(
     source_video: &Path,
     audio_wav: Option<&Path>,
     burn_in_ass: Option<&Path>,
     soft_srt: Option<&Path>,
-    output_mp4: &Path,
+    output_path: &Path,
     config: &VideoExportConfig,
     encoder: &str,
 ) -> Vec<String> {
@@ -677,18 +794,90 @@ fn build_video_export_args(
     let srt_idx = soft_srt.map(|p| {
         args.push("-i".to_string());
         args.push(p.to_string_lossy().into_owned());
-        let i = next_input;
-        i
+        next_input
     });
 
-    if config.mask_bottom_subtitle_bar {
-        let pct = config.mask_height_pct.clamp(0.05, 0.35);
-        let ass_chain = burn_in_ass
-            .map(|p| format!(",ass='{}'", escape_ffmpeg_filter_path(p)))
-            .unwrap_or_default();
-        let fc = format!(
-            "[0:v]split=2[base][blur_src];[blur_src]crop=iw:max(16\\,trunc(ih*{pct:.3}/2)*2):0:ih-max(16\\,trunc(ih*{pct:.3}/2)*2),boxblur=4:2[blurred];[base][blurred]overlay=0:H-h{ass_chain}[vout]"
-        );
+    let scale_step = match config.resolution.trim().to_ascii_lowercase().as_str() {
+        "1080p" => Some("scale=-2:1080"),
+        "720p" => Some("scale=-2:720"),
+        "480p" => Some("scale=-2:480"),
+        _ => None,
+    };
+    let fps_step = config
+        .fps
+        .filter(|&f| f > 1.0 && f <= 120.0)
+        .map(|f| format!("fps={f:.3}"));
+
+    let has_complex_mask = config.mask_bottom_subtitle_bar || !config.masks.is_empty();
+    let mut post_steps: Vec<String> = Vec::new();
+    if let Some(s) = scale_step {
+        post_steps.push(s.to_string());
+    }
+    if let Some(f) = fps_step {
+        post_steps.push(f);
+    }
+    if let Some(ass_path) = burn_in_ass {
+        post_steps.push(ass_filter_expr(ass_path));
+    }
+
+    if encoder != "copy" && has_complex_mask {
+        let mut chains: Vec<String> = Vec::new();
+        let mut cur_label = "0:v".to_string();
+        if config.mask_bottom_subtitle_bar {
+            let pct = config.mask_height_pct.clamp(0.05, 0.35);
+            chains.push(format!(
+                "[{cur_label}]split=2[bbase][bsrc];[bsrc]crop=iw:max(16\\,trunc(ih*{pct:.3}/2)*2):0:ih-max(16\\,trunc(ih*{pct:.3}/2)*2),boxblur=4:2[bblurred];[bbase][bblurred]overlay=0:H-h[m_bottom]"
+            ));
+            cur_label = "m_bottom".to_string();
+        }
+        let mut crop_filter: Option<String> = None;
+        for (i, m) in config.masks.iter().enumerate() {
+            let mw = m.width.max(4);
+            let mh = m.height.max(4);
+            let mx = m.x.max(0);
+            let my = m.y.max(0);
+            let mode = m.mode.trim().to_ascii_lowercase();
+            let enable = enable_window_expr(m.start_ms, m.end_ms);
+            if mode == "crop" {
+                crop_filter = Some(format!("crop={mw}:{mh}:{mx}:{my}"));
+                continue;
+            }
+            if mode == "solid" {
+                let hex = m.color.trim().trim_start_matches('#');
+                let box_c = if hex.len() == 6 { hex } else { "000000" };
+                let next_l = format!("ms_{i}");
+                chains.push(format!(
+                    "[{cur_label}]drawbox=x={mx}:y={my}:w={mw}:h={mh}:color=0x{box_c}@1.0:t=fill{enable}[{next_l}]"
+                ));
+                cur_label = next_l;
+            } else {
+                // blur / pixelate / fallback boxblur mask in FFmpeg render
+                let next_l = format!("mb_{i}");
+                let blur_r = (m.blur_strength.clamp(3, 25) / 2).max(2);
+                let step_filter = if mode == "pixelate" {
+                    format!("scale=max(2\\,iw/8):max(2\\,ih/8),scale={mw}:{mh}:flags=neighbor")
+                } else {
+                    format!("boxblur={blur_r}:2")
+                };
+                chains.push(format!(
+                    "[{cur_label}]split=2[base_{i}][src_{i}];[src_{i}]crop={mw}:{mh}:{mx}:{my},{step_filter}[ovr_{i}];[base_{i}][ovr_{i}]overlay={mx}:{my}{enable}[{next_l}]"
+                ));
+                cur_label = next_l;
+            }
+        }
+        let mut final_steps: Vec<String> = Vec::new();
+        if let Some(cf) = crop_filter {
+            final_steps.push(cf);
+        }
+        final_steps.extend(post_steps);
+        let suffix = if final_steps.is_empty() {
+            String::new()
+        } else {
+            format!(",{}", final_steps.join(","))
+        };
+        let fc = format!("{};[{cur_label}]null{suffix}[vout]", chains.join(";"))
+            .trim_start_matches(';')
+            .to_string();
         args.extend([
             "-filter_complex".to_string(),
             fc,
@@ -697,11 +886,8 @@ fn build_video_export_args(
         ]);
     } else {
         args.extend(["-map".to_string(), "0:v:0".to_string()]);
-        if let Some(ass_path) = burn_in_ass {
-            args.extend([
-                "-vf".to_string(),
-                format!("ass='{}'", escape_ffmpeg_filter_path(ass_path)),
-            ]);
+        if encoder != "copy" && !post_steps.is_empty() {
+            args.extend(["-vf".to_string(), post_steps.join(",")]);
         }
     }
 
@@ -711,55 +897,92 @@ fn build_video_export_args(
         args.extend(["-map".to_string(), "0:a:0?".to_string()]);
     }
 
+    let container = config.container.trim().to_ascii_lowercase();
+    let lang_meta = config
+        .target_lang_code
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("khm");
+
     if let Some(s_idx) = srt_idx {
+        let sub_codec = match container.as_str() {
+            "mkv" => "srt",
+            "webm" => "webvtt",
+            _ => "mov_text",
+        };
         args.extend([
             "-map".to_string(),
             format!("{s_idx}:0"),
             "-c:s".to_string(),
-            "mov_text".to_string(),
+            sub_codec.to_string(),
             "-metadata:s:s:0".to_string(),
-            "language=khm".to_string(),
+            format!("language={lang_meta}"),
             "-metadata:s:s:0".to_string(),
             "title=Khmer".to_string(),
         ]);
+    } else if config.exclude_embedded_subtitles {
+        args.push("-sn".to_string());
     }
 
     let (preset, cq_or_crf) = match config.quality_preset.as_str() {
-        "fast" => (if encoder == "h264_nvenc" { "fast" } else { "veryfast" }, if encoder == "h264_nvenc" { "26" } else { "23" }),
+        "fast" => (
+            if encoder.contains("nvenc") { "fast" } else { "veryfast" },
+            if encoder.contains("nvenc") { "26" } else { "23" },
+        ),
         "high" => ("slow", "18"),
-        _ => ("medium", if encoder == "h264_nvenc" { "21" } else { "20" }),
+        _ => ("medium", if encoder.contains("nvenc") { "21" } else { "20" }),
     };
 
-    if encoder == "h264_nvenc" {
+    if encoder == "copy" {
+        args.extend(["-c:v".to_string(), "copy".to_string()]);
+    } else if encoder == "h264_nvenc" || encoder == "hevc_nvenc" {
+        args.extend(["-c:v".to_string(), encoder.to_string(), "-preset".to_string(), preset.to_string()]);
+        if let Some(vbps) = config.video_bitrate_kbps.filter(|&v| v > 100) {
+            args.extend(["-b:v".to_string(), format!("{vbps}k")]);
+        } else {
+            args.extend(["-rc".to_string(), "vbr".to_string(), "-cq".to_string(), cq_or_crf.to_string(), "-b:v".to_string(), "0".to_string()]);
+        }
+        args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
+    } else if encoder == "libsvtav1" || encoder == "libaom-av1" {
         args.extend([
             "-c:v".to_string(),
-            "h264_nvenc".to_string(),
-            "-preset".to_string(),
-            preset.to_string(),
-            "-rc".to_string(),
-            "vbr".to_string(),
-            "-cq".to_string(),
-            cq_or_crf.to_string(),
+            encoder.to_string(),
+            "-crf".to_string(),
+            "30".to_string(),
+            "-pix_fmt".to_string(),
+            "yuv420p".to_string(),
+        ]);
+    } else if encoder == "libvpx-vp9" {
+        args.extend([
+            "-c:v".to_string(),
+            "libvpx-vp9".to_string(),
+            "-crf".to_string(),
+            "30".to_string(),
             "-b:v".to_string(),
             "0".to_string(),
+            "-pix_fmt".to_string(),
+            "yuv420p".to_string(),
         ]);
     } else {
         args.extend([
             "-c:v".to_string(),
-            "libx264".to_string(),
+            encoder.to_string(),
             "-preset".to_string(),
             preset.to_string(),
-            "-crf".to_string(),
-            cq_or_crf.to_string(),
         ]);
+        if let Some(vbps) = config.video_bitrate_kbps.filter(|&v| v > 100) {
+            args.extend(["-b:v".to_string(), format!("{vbps}k")]);
+        } else {
+            args.extend(["-crf".to_string(), cq_or_crf.to_string()]);
+        }
+        args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
     }
 
     let kbps = config.audio_bitrate_kbps.clamp(96, 320);
+    let audio_codec = if container == "webm" { "libopus" } else { "aac" };
     args.extend([
-        "-pix_fmt".to_string(),
-        "yuv420p".to_string(),
         "-c:a".to_string(),
-        "aac".to_string(),
+        audio_codec.to_string(),
         "-b:a".to_string(),
         format!("{kbps}k"),
         "-ar".to_string(),
@@ -767,19 +990,18 @@ fn build_video_export_args(
         "-ac".to_string(),
         "2".to_string(),
     ]);
-    if audio_idx.is_some() {
+    if audio_idx.is_some() && soft_srt.is_none() {
         args.push("-shortest".to_string());
     }
-    args.extend([
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        output_mp4.to_string_lossy().into_owned(),
-    ]);
+    if container == "mp4" {
+        args.extend(["-movflags".to_string(), "+faststart".to_string()]);
+    }
+    args.push(output_path.to_string_lossy().into_owned());
 
     args
 }
 
-/// Render final localized MP4 with burned-in ASS, optional soft subtitle track, and dubbed audio.
+/// Render final localized video supporting MP4/MKV/WebM, H.264/H.265/AV1/VP9/copy, and masks.
 pub async fn render_localized_mp4(
     source_video: &Path,
     audio_wav: Option<&Path>,
@@ -801,6 +1023,96 @@ pub async fn render_localized_mp4(
     }
 
     let req = config.encoder.trim().to_ascii_lowercase();
+    let vcodec = config.video_codec.trim().to_ascii_lowercase();
+    let container = config.container.trim().to_ascii_lowercase();
+
+    if vcodec == "copy" || req == "copy" {
+        if burn_in_ass.is_some() || config.mask_bottom_subtitle_bar || !config.masks.is_empty() {
+            return Err("Stream copy cannot be combined with burned-in subtitles or masks; select an encoder.".to_string());
+        }
+        let args = build_video_export_args(
+            source_video,
+            audio_wav,
+            None,
+            soft_srt,
+            output_mp4,
+            config,
+            "copy",
+        );
+        run_ffmpeg_args(&args, "video stream copy").await?;
+        return Ok("copy".to_string());
+    }
+
+    if container == "webm" || vcodec == "vp9" {
+        let args = build_video_export_args(
+            source_video,
+            audio_wav,
+            burn_in_ass,
+            soft_srt,
+            output_mp4,
+            config,
+            "libvpx-vp9",
+        );
+        run_ffmpeg_args(&args, "WebM VP9 export").await?;
+        return Ok("libvpx-vp9".to_string());
+    }
+
+    if vcodec == "av1" {
+        let enc_list = run_command_capture("ffmpeg", &["-v", "error", "-encoders"])
+            .await
+            .unwrap_or_default();
+        let av1_enc = if enc_list.contains("libsvtav1") {
+            "libsvtav1"
+        } else if enc_list.contains("libaom-av1") {
+            "libaom-av1"
+        } else {
+            return Err("AV1 encoder (libsvtav1/libaom-av1) not found in local FFmpeg".to_string());
+        };
+        let args = build_video_export_args(
+            source_video,
+            audio_wav,
+            burn_in_ass,
+            soft_srt,
+            output_mp4,
+            config,
+            av1_enc,
+        );
+        run_ffmpeg_args(&args, "AV1 video export").await?;
+        return Ok(av1_enc.to_string());
+    }
+
+    let engine = probe_media_engine().await;
+    if vcodec == "h265" || vcodec == "hevc" {
+        let enc_list = run_command_capture("ffmpeg", &["-v", "error", "-encoders"])
+            .await
+            .unwrap_or_default();
+        if req != "libx265" && enc_list.contains("hevc_nvenc") {
+            let nv_args = build_video_export_args(
+                source_video,
+                audio_wav,
+                burn_in_ass,
+                soft_srt,
+                output_mp4,
+                config,
+                "hevc_nvenc",
+            );
+            if run_ffmpeg_args(&nv_args, "H.265 export (hevc_nvenc)").await.is_ok() {
+                return Ok("hevc_nvenc".to_string());
+            }
+        }
+        let x265_args = build_video_export_args(
+            source_video,
+            audio_wav,
+            burn_in_ass,
+            soft_srt,
+            output_mp4,
+            config,
+            "libx265",
+        );
+        run_ffmpeg_args(&x265_args, "H.265 export (libx265)").await?;
+        return Ok("libx265".to_string());
+    }
+
     if req == "h264_nvenc" {
         let args = build_video_export_args(
             source_video,
@@ -829,8 +1141,6 @@ pub async fn render_localized_mp4(
         return Ok("libx264".to_string());
     }
 
-    // "auto": try NVENC if reported available, fall back to libx264 cleanly if NVENC rejects input.
-    let engine = probe_media_engine().await;
     if engine.has_nvenc {
         let nvenc_args = build_video_export_args(
             source_video,
@@ -857,6 +1167,141 @@ pub async fn render_localized_mp4(
     );
     run_ffmpeg_args(&x264_args, "MP4 export (libx264)").await?;
     Ok("libx264".to_string())
+}
+
+/// Apply audio DSP chain (noise reduction, 3-band EQ, compression, loudness norm, limiter, pan)
+/// and export to WAV, MP3, AAC, or FLAC.
+pub async fn apply_audio_dsp_and_export(
+    input_audio: &Path,
+    output_audio: &Path,
+    format: &str,
+    dsp: &AudioDspConfig,
+) -> Result<(), String> {
+    if !input_audio.is_file() {
+        return Err(format!("Input audio missing: {}", input_audio.display()));
+    }
+    if let Some(parent) = output_audio.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create audio export dir: {e}"))?;
+    }
+
+    let mut filters: Vec<String> = Vec::new();
+    if dsp.noise_reduction {
+        filters.push("afftdn=nf=-25".to_string());
+    }
+    if dsp.eq_low_db.abs() >= 0.2 {
+        filters.push(format!("equalizer=f=140:t=q:w=1.0:g={:.1}", dsp.eq_low_db.clamp(-12.0, 12.0)));
+    }
+    if dsp.eq_mid_db.abs() >= 0.2 {
+        filters.push(format!("equalizer=f=1200:t=q:w=1.0:g={:.1}", dsp.eq_mid_db.clamp(-12.0, 12.0)));
+    }
+    if dsp.eq_high_db.abs() >= 0.2 {
+        filters.push(format!("equalizer=f=5500:t=q:w=1.0:g={:.1}", dsp.eq_high_db.clamp(-12.0, 12.0)));
+    }
+    if dsp.compressor {
+        filters.push("acompressor=threshold=-20dB:ratio=3.5:attack=10:release=120".to_string());
+    }
+    if dsp.gain_db.abs() >= 0.05 {
+        filters.push(format!("volume={:.2}dB", dsp.gain_db.clamp(-24.0, 24.0)));
+    }
+    if dsp.pan.abs() >= 0.03 {
+        let left = (1.0 - dsp.pan.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let right = (1.0 + dsp.pan.clamp(-1.0, 0.0)).clamp(0.0, 1.0);
+        filters.push(format!("pan=stereo|c0={left:.3}*c0|c1={right:.3}*c1"));
+    }
+    if dsp.loudnorm {
+        filters.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
+    }
+    if dsp.limiter {
+        filters.push("alimiter=limit=0.95".to_string());
+    }
+
+    let mut args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-i".to_string(),
+        input_audio.to_string_lossy().into_owned(),
+        "-vn".to_string(),
+    ];
+    if !filters.is_empty() {
+        args.extend(["-af".to_string(), filters.join(",")]);
+    }
+    match format.trim().to_ascii_lowercase().as_str() {
+        "mp3" => args.extend(["-c:a".to_string(), "libmp3lame".to_string(), "-b:a".to_string(), "256k".to_string()]),
+        "aac" | "m4a" => args.extend(["-c:a".to_string(), "aac".to_string(), "-b:a".to_string(), "256k".to_string()]),
+        "flac" => args.extend(["-c:a".to_string(), "flac".to_string()]),
+        _ => args.extend(["-c:a".to_string(), "pcm_s16le".to_string(), "-ar".to_string(), "48000".to_string(), "-ac".to_string(), "2".to_string()]),
+    }
+    args.push(output_audio.to_string_lossy().into_owned());
+    run_ffmpeg_args(&args, "DSP audio export").await
+}
+
+/// Generate a lightweight 720p H.264 scrubbing proxy for smooth Manual Studio timeline playback.
+pub async fn generate_video_proxy(source_video: &Path, proxy_mp4: &Path) -> Result<(), String> {
+    if !source_video.is_file() {
+        return Err(format!("Source video not found: {}", source_video.display()));
+    }
+    if let Some(parent) = proxy_mp4.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create proxy dir: {e}"))?;
+    }
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-i".to_string(),
+        source_video.to_string_lossy().into_owned(),
+        "-vf".to_string(),
+        "scale='min(1280,iw)':-2".to_string(),
+        "-c:v".to_string(),
+        "libx264".to_string(),
+        "-preset".to_string(),
+        "veryfast".to_string(),
+        "-crf".to_string(),
+        "25".to_string(),
+        "-g".to_string(),
+        "30".to_string(),
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        "128k".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        proxy_mp4.to_string_lossy().into_owned(),
+    ];
+    run_ffmpeg_args(&args, "video preview proxy").await
+}
+
+/// Extract an embedded subtitle track (`stream_index`) from container media to `.srt`.
+pub async fn extract_embedded_subtitle_stream(
+    source_video: &Path,
+    stream_index: i64,
+    output_srt: &Path,
+) -> Result<(), String> {
+    if !source_video.is_file() {
+        return Err(format!("Source video not found: {}", source_video.display()));
+    }
+    if let Some(parent) = output_srt.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create extracted subtitle dir: {e}"))?;
+    }
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-i".to_string(),
+        source_video.to_string_lossy().into_owned(),
+        "-map".to_string(),
+        format!("0:{stream_index}"),
+        "-c:s".to_string(),
+        "srt".to_string(),
+        output_srt.to_string_lossy().into_owned(),
+    ];
+    run_ffmpeg_args(&args, "embedded subtitle extract").await
 }
 
 fn extract_labeled_db(line: &str, label: &str) -> Option<f64> {

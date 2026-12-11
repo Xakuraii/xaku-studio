@@ -783,7 +783,7 @@ async fn handle_persist_transcript(
                 source_text: seg.text.clone(),
                 source_text_original: seg.text,
                 words_json,
-                emotion_est: "Neutral".to_string(),
+                emotion_est: "unestimated".to_string(),
                 emotion_confidence: 0.0,
                 confidence: seg.confidence,
                 is_overlapping: i64::from(seg.overlap_flag),

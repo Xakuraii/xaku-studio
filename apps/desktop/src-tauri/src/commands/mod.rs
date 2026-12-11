@@ -7,5 +7,6 @@ pub mod projects;
 pub mod scheduler;
 pub mod studio;
 pub mod transcription;
+pub mod vision;
 pub mod voices;
 pub mod worker;

@@ -21,6 +21,7 @@ use core::pipeline::PipelineService;
 use core::projects::ProjectManager;
 use core::studio::StudioService;
 use core::transcription::TranscriptionService;
+use core::vision::VisionAndMediaService;
 use core::voices::VoiceProfileService;
 use database::AppDatabase;
 use downloads::DownloadManager;
@@ -169,9 +170,10 @@ pub fn run() {
             );
 
             let project_manager = Arc::new(ProjectManager::new(db.clone(), preview_server.clone()));
-            let studio_svc = StudioService::with_scheduler(
+            let studio_svc = StudioService::with_worker(
                 db.clone(),
                 Arc::clone(&task_scheduler),
+                Arc::clone(&worker),
                 preview_server.clone(),
             );
             tauri::async_runtime::block_on(studio_svc.register_handlers());
@@ -195,6 +197,11 @@ pub fn run() {
                 voices_dir_for_svc,
             );
             let character_svc = CharacterService::new(db.clone());
+            let vision_svc = VisionAndMediaService::new(
+                db.clone(),
+                Arc::clone(&worker),
+                preview_server.clone(),
+            );
             let pipeline_svc = PipelineService::new(
                 db.clone(),
                 Arc::clone(&task_scheduler),
@@ -222,6 +229,7 @@ pub fn run() {
             app.manage(model_manager_svc);
             app.manage(voice_profile_svc);
             app.manage(character_svc);
+            app.manage(vision_svc);
             app.manage(pipeline_svc);
 
             tauri::async_runtime::spawn(async move {
@@ -325,6 +333,21 @@ pub fn run() {
             commands::studio::get_audio_mix_state,
             commands::studio::build_project_audio_mix,
             commands::studio::separate_project_audio,
+            commands::studio::export_project_audio,
+            commands::studio::generate_video_proxy,
+            commands::studio::list_audio_tracks,
+            commands::studio::upsert_audio_track,
+            commands::studio::list_audio_clips,
+            commands::studio::upsert_audio_clip,
+            commands::studio::delete_audio_clip,
+            commands::studio::detect_burned_in_subtitles,
+            commands::studio::list_subtitle_masks,
+            commands::studio::upsert_subtitle_mask,
+            commands::studio::delete_subtitle_mask,
+            commands::studio::preview_subtitle_mask,
+            commands::studio::extract_embedded_subtitle,
+            commands::studio::import_subtitles_file,
+            commands::studio::list_system_khmer_fonts,
             commands::studio::list_subtitle_styles,
             commands::studio::upsert_subtitle_style,
             commands::studio::list_subtitles,
@@ -336,6 +359,17 @@ pub fn run() {
             commands::export::list_project_exports,
             commands::export::revalidate_export,
             commands::export::delete_export_record,
+            commands::export::run_project_qa_report,
+            commands::vision::detect_project_scenes,
+            commands::vision::list_project_scenes,
+            commands::vision::split_project_scene,
+            commands::vision::merge_project_scenes,
+            commands::vision::cluster_visual_characters,
+            commands::vision::list_visual_characters,
+            commands::vision::confirm_visual_character,
+            commands::vision::check_lipsync_compatibility,
+            commands::vision::apply_lipsync_segment,
+            commands::vision::convert_voice_audio,
             commands::pipeline::start_auto_dub_pipeline,
             commands::pipeline::get_auto_dub_status,
             commands::pipeline::resume_auto_dub_pipeline,

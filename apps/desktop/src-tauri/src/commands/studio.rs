@@ -8,8 +8,12 @@ use crate::core::studio::{
     AudioMixResult, AudioMixState, StudioService, SubtitleExportResult, SyncedSegmentAudioResult,
     TimingAlignmentReport,
 };
-use crate::database::{AppDatabase, DialogueSegmentRecord, SubtitleRecord, SubtitleStyleRecord};
-use crate::media::ffmpeg::AudioMixConfig;
+use crate::core::subtitles::KhmerFontInfo;
+use crate::database::{
+    AppDatabase, AudioClipRecord, AudioTrackRecord, DialogueSegmentRecord, SubtitleMaskRecord,
+    SubtitleRecord, SubtitleStyleRecord,
+};
+use crate::media::ffmpeg::{AudioDspConfig, AudioMixConfig};
 
 #[tauri::command]
 pub async fn update_segment_sync(
@@ -172,6 +176,148 @@ pub async fn separate_project_audio(
     service: State<'_, Arc<StudioService>>,
     project_id: String,
     device: Option<String>,
+    four_stems: Option<bool>,
 ) -> Result<Vec<crate::database::TaskRecord>, String> {
-    service.separate_project_audio(&project_id, device).await
+    service
+        .separate_project_audio_ex(&project_id, device, four_stems.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn export_project_audio(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+    source_kind: String,
+    format: String,
+    dsp: AudioDspConfig,
+    speaker_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    service
+        .export_project_audio(&project_id, &source_kind, &format, dsp, speaker_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn generate_video_proxy(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+) -> Result<serde_json::Value, String> {
+    service.generate_video_proxy(&project_id).await
+}
+
+#[tauri::command]
+pub async fn list_audio_tracks(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+) -> Result<Vec<AudioTrackRecord>, String> {
+    service.list_audio_tracks(&project_id).await
+}
+
+#[tauri::command]
+pub async fn upsert_audio_track(
+    service: State<'_, Arc<StudioService>>,
+    track: AudioTrackRecord,
+) -> Result<AudioTrackRecord, String> {
+    service.upsert_audio_track(track).await
+}
+
+#[tauri::command]
+pub async fn list_audio_clips(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+) -> Result<Vec<AudioClipRecord>, String> {
+    service.list_audio_clips(&project_id).await
+}
+
+#[tauri::command]
+pub async fn upsert_audio_clip(
+    service: State<'_, Arc<StudioService>>,
+    clip: AudioClipRecord,
+) -> Result<AudioClipRecord, String> {
+    service.upsert_audio_clip(clip).await
+}
+
+#[tauri::command]
+pub async fn delete_audio_clip(
+    service: State<'_, Arc<StudioService>>,
+    id: String,
+) -> Result<(), String> {
+    service.delete_audio_clip(&id).await
+}
+
+#[tauri::command]
+pub async fn detect_burned_in_subtitles(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+    sample_fps: Option<f64>,
+    regions: Option<Vec<serde_json::Value>>,
+) -> Result<Vec<SubtitleRecord>, String> {
+    service
+        .detect_burned_in_subtitles(&project_id, sample_fps, regions)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_subtitle_masks(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+) -> Result<Vec<SubtitleMaskRecord>, String> {
+    service.list_subtitle_masks(&project_id).await
+}
+
+#[tauri::command]
+pub async fn upsert_subtitle_mask(
+    service: State<'_, Arc<StudioService>>,
+    mask: SubtitleMaskRecord,
+) -> Result<SubtitleMaskRecord, String> {
+    service.upsert_subtitle_mask(mask).await
+}
+
+#[tauri::command]
+pub async fn delete_subtitle_mask(
+    service: State<'_, Arc<StudioService>>,
+    id: String,
+) -> Result<(), String> {
+    service.delete_subtitle_mask(&id).await
+}
+
+#[tauri::command]
+pub async fn preview_subtitle_mask(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+    time_ms: i64,
+    masks: Vec<SubtitleMaskRecord>,
+) -> Result<serde_json::Value, String> {
+    service
+        .preview_subtitle_mask(&project_id, time_ms, masks)
+        .await
+}
+
+#[tauri::command]
+pub async fn extract_embedded_subtitle(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+    stream_index: i64,
+) -> Result<Vec<SubtitleRecord>, String> {
+    service
+        .extract_embedded_subtitle(&project_id, stream_index)
+        .await
+}
+
+#[tauri::command]
+pub async fn import_subtitles_file(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+    format: String,
+    content: String,
+    language: Option<String>,
+) -> Result<Vec<SubtitleRecord>, String> {
+    service
+        .import_subtitles(&project_id, &format, &content, language)
+        .await
+}
+
+#[tauri::command]
+pub fn list_system_khmer_fonts() -> Vec<KhmerFontInfo> {
+    StudioService::list_khmer_fonts()
 }

@@ -187,6 +187,7 @@ async fn video_export_burn_in_soft_subtitles_mask_and_mandatory_qa() {
         mask_bottom_subtitle_bar: true,
         mask_height_pct: 0.14,
         output_filename: Some("drama_kh_sub".into()),
+        ..Default::default()
     };
 
     let started = export_svc.start_export(&pid, cfg).await.unwrap();

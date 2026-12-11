@@ -325,7 +325,7 @@ async fn pipeline_voice_picker_dag_shape_and_chained_mix_export() {
         )
         .await
         .unwrap();
-    assert_eq!(started.total_steps, 7);
+    assert_eq!(started.total_steps, 8);
     let types: Vec<&str> = started.tasks.iter().map(|t| t.task_type.as_str()).collect();
     assert_eq!(
         types,
@@ -333,6 +333,7 @@ async fn pipeline_voice_picker_dag_shape_and_chained_mix_export() {
             "stt.transcribe",
             "transcript.persist",
             "pipeline.ensure_speakers",
+            "pipeline.analyze_emotions",
             "pipeline.translate",
             "pipeline.synthesize_tts",
             "pipeline.mix_and_subtitles",
@@ -392,6 +393,7 @@ async fn pipeline_voice_picker_dag_shape_and_chained_mix_export() {
         mask_bottom_subtitle_bar: false,
         mask_height_pct: 0.14,
         output_filename: Some("chained_auto".into()),
+        ..Default::default()
     };
     db.insert_export(&ExportRecord {
         id: export_id.clone(),

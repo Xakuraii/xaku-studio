@@ -3,6 +3,8 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::core::export::{ExportHistoryItem, ExportService, ExportStartResult};
+use crate::core::qa::{run_project_qa, ProjectQaReport};
+use crate::database::AppDatabase;
 use crate::media::ffmpeg::VideoExportConfig;
 
 #[tauri::command]
@@ -37,4 +39,12 @@ pub async fn delete_export_record(
     delete_file: bool,
 ) -> Result<(), String> {
     service.delete_export(&export_id, delete_file).await
+}
+
+#[tauri::command]
+pub async fn run_project_qa_report(
+    db: State<'_, AppDatabase>,
+    project_id: String,
+) -> Result<ProjectQaReport, String> {
+    run_project_qa(&db, &project_id).await
 }

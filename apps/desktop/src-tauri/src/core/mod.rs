@@ -4,9 +4,11 @@ pub mod localization;
 pub mod models;
 pub mod pipeline;
 pub mod projects;
+pub mod qa;
 pub mod studio;
 pub mod subtitles;
 pub mod transcription;
+pub mod vision;
 pub mod voices;
 
 /// Return current UTC timestamp formatted as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`),
