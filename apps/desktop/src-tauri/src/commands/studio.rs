@@ -115,6 +115,7 @@ pub async fn upsert_subtitle_cue(
         text,
         style_id,
         position_override_json: None,
+        ..Default::default()
     };
     let saved = db.upsert_subtitle(&item).await?;
     if let Ok(Some(project)) = db.get_project(&project_id).await {

@@ -285,6 +285,7 @@ impl PipelineService {
                     file_size_bytes: None,
                     duration_ms: None,
                     created_at: String::new(),
+                    ..Default::default()
                 })
                 .await?;
 
@@ -396,6 +397,7 @@ impl PipelineService {
                 is_user_overridden: 0,
                 created_at: String::new(),
                 updated_at: String::new(),
+                ..Default::default()
             };
             self.db
                 .insert_speaker(&sp)

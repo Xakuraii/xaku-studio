@@ -162,6 +162,7 @@ async fn video_export_burn_in_soft_subtitles_mask_and_mandatory_qa() {
             speed_ratio: 1.0,
             gain_db: 0.0,
             updated_at: String::new(),
+            ..Default::default()
         }],
     )
     .await
@@ -240,6 +241,7 @@ async fn video_export_burn_in_soft_subtitles_mask_and_mandatory_qa() {
             text: "A".into(),
             style_id: None,
             position_override_json: None,
+            ..Default::default()
         },
         SubtitleRecord {
             id: "2".into(),
@@ -250,6 +252,7 @@ async fn video_export_burn_in_soft_subtitles_mask_and_mandatory_qa() {
             text: "B".into(),
             style_id: None,
             position_override_json: None,
+            ..Default::default()
         },
     ];
     assert_eq!(count_subtitle_overlaps(&overlapping), 1);

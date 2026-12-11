@@ -374,6 +374,7 @@ async fn pipeline_voice_picker_dag_shape_and_chained_mix_export() {
             speed_ratio: 1.0,
             gain_db: 0.0,
             updated_at: String::new(),
+            ..Default::default()
         }],
     )
     .await
@@ -403,6 +404,7 @@ async fn pipeline_voice_picker_dag_shape_and_chained_mix_export() {
         file_size_bytes: None,
         duration_ms: None,
         created_at: String::new(),
+        ..Default::default()
     })
     .await
     .unwrap();

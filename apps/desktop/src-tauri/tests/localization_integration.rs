@@ -99,6 +99,7 @@ async fn glossary_translation_persistence_speaker_voice_and_tts_audio_urls() {
             speed_ratio: 1.0,
             gain_db: 0.0,
             updated_at: String::new(),
+            ..Default::default()
         }],
     )
     .await
@@ -120,6 +121,7 @@ async fn glossary_translation_persistence_speaker_voice_and_tts_audio_urls() {
             is_user_overridden: 0,
             created_at: String::new(),
             updated_at: String::new(),
+            ..Default::default()
         }],
         &[(seg_id.clone(), Some(speaker_id.clone()))],
     )

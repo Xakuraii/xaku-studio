@@ -324,6 +324,7 @@ async fn handle_persist_transcript(
                 speed_ratio: 1.0,
                 gain_db: 0.0,
                 updated_at: String::new(),
+                ..Default::default()
             }
         })
         .collect();
@@ -404,6 +405,7 @@ async fn handle_apply_speakers(
             is_user_overridden: 0,
             created_at: String::new(),
             updated_at: String::new(),
+            ..Default::default()
         });
         label_to_id.insert(label, sp_id);
     }

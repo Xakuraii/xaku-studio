@@ -274,6 +274,7 @@ impl LocalizationService {
         self.preview_server
             .register_asset(&asset_id, out_wav)
             .await;
+        prune_preview_cache(&self.cache_dir, 32).await;
 
         Ok(VoicePreviewResult {
             preview_url: self.preview_server.url_for(&asset_id),
@@ -579,4 +580,32 @@ async fn handle_persist_tts_batch(
     }
 
     Ok(json!({ "synthesized_count": count }))
+}
+
+async fn prune_preview_cache(cache_dir: &Path, keep: usize) {
+    let Ok(mut entries) = tokio::fs::read_dir(cache_dir).await else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let is_preview = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.starts_with("voice_preview_") && n.ends_with(".wav"));
+        if !is_preview {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata().await {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            files.push((mtime, path));
+        }
+    }
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(keep) {
+        let _ = tokio::fs::remove_file(path).await;
+    }
 }

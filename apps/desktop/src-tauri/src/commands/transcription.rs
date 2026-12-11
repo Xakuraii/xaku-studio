@@ -66,6 +66,7 @@ pub async fn create_speaker(
         is_user_overridden: 1,
         created_at: String::new(),
         updated_at: String::new(),
+        ..Default::default()
     };
     db.insert_speaker(&record).await?;
     Ok(record)

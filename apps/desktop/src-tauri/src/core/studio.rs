@@ -525,6 +525,7 @@ impl StudioService {
                 sample_rate: Some(48_000),
                 metadata_json: "{}".to_string(),
                 created_at: ts.clone(),
+                ..Default::default()
             })
             .await?;
         self.db
@@ -543,6 +544,7 @@ impl StudioService {
                 sample_rate: Some(48_000),
                 metadata_json: serde_json::to_string(&config).unwrap_or_else(|_| "{}".into()),
                 created_at: ts.clone(),
+                ..Default::default()
             })
             .await?;
         self.db
@@ -561,6 +563,7 @@ impl StudioService {
                 sample_rate: None,
                 metadata_json: "{}".to_string(),
                 created_at: ts,
+                ..Default::default()
             })
             .await?;
 
@@ -602,12 +605,16 @@ impl StudioService {
 
         let mut cues = Vec::new();
         for seg in segments {
-            let text = if prefer_translated && !seg.translated_text.trim().is_empty() {
-                seg.translated_text.trim().to_string()
-            } else if !seg.translated_text.trim().is_empty() {
-                seg.translated_text.trim().to_string()
-            } else {
+            let text = if prefer_translated {
+                if !seg.translated_text.trim().is_empty() {
+                    seg.translated_text.trim().to_string()
+                } else {
+                    seg.source_text.trim().to_string()
+                }
+            } else if !seg.source_text.trim().is_empty() {
                 seg.source_text.trim().to_string()
+            } else {
+                seg.translated_text.trim().to_string()
             };
             if text.is_empty() {
                 continue;
@@ -623,6 +630,7 @@ impl StudioService {
                 text,
                 style_id: Some(resolved_style.clone()),
                 position_override_json: None,
+                ..Default::default()
             });
         }
 
@@ -728,6 +736,7 @@ impl StudioService {
                 sample_rate: None,
                 metadata_json: "{}".to_string(),
                 created_at: unix_now_tag(),
+                ..Default::default()
             })
             .await?;
 
@@ -823,6 +832,7 @@ pub async fn handle_persist_stems(
         sample_rate: bgm_info.audio_streams.first().map(|s| s.sample_rate).or(Some(48_000)),
         metadata_json: "{}".to_string(),
         created_at: ts.clone(),
+        ..Default::default()
     })
     .await
     .map_err(|e| ("E_DB".into(), e))?;
@@ -842,6 +852,7 @@ pub async fn handle_persist_stems(
         sample_rate: vocals_info.audio_streams.first().map(|s| s.sample_rate).or(Some(48_000)),
         metadata_json: "{}".to_string(),
         created_at: ts.clone(),
+        ..Default::default()
     })
     .await
     .map_err(|e| ("E_DB".into(), e))?;
@@ -861,6 +872,7 @@ pub async fn handle_persist_stems(
         sample_rate: None,
         metadata_json: "{}".to_string(),
         created_at: ts,
+        ..Default::default()
     })
     .await
     .map_err(|e| ("E_DB".into(), e))?;
@@ -881,9 +893,5 @@ pub async fn handle_persist_stems(
 }
 
 fn unix_now_tag() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("unix:{secs}")
+    crate::core::utc_now_iso8601()
 }

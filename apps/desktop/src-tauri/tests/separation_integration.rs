@@ -121,6 +121,7 @@ async fn persist_separated_stems_routes_audio_mix_and_catalog_lists_hdemucs() {
         sample_rate: Some(48_000),
         metadata_json: "{}".into(),
         created_at: "unix:0".into(),
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -150,6 +151,7 @@ async fn persist_separated_stems_routes_audio_mix_and_catalog_lists_hdemucs() {
             speed_ratio: 1.0,
             gain_db: 0.0,
             updated_at: String::new(),
+            ..Default::default()
         }],
     )
     .await
@@ -261,6 +263,7 @@ async fn auto_dub_with_separate_audio_enqueues_separation_and_persist_stems() {
         sample_rate: Some(16_000),
         metadata_json: "{}".into(),
         created_at: "unix:0".into(),
+        ..Default::default()
     })
     .await
     .unwrap();

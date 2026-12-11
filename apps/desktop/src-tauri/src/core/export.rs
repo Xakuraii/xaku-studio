@@ -392,6 +392,7 @@ impl ExportService {
             file_size_bytes: None,
             duration_ms: None,
             created_at: String::new(),
+            ..Default::default()
         };
         self.db.insert_export(&record).await?;
 
@@ -463,15 +464,17 @@ impl ExportService {
             .await;
 
         if let Err((code, msg)) = &res {
-            let err_report = json!({
-                "passed": false,
-                "error_message": msg,
-                "checks": [],
-            });
-            let _ = self
-                .db
-                .update_export_result(&export_id, "failed", &err_report.to_string(), None, None)
-                .await;
+            if code != "ExportQaFailed" {
+                let err_report = json!({
+                    "passed": false,
+                    "error_message": msg,
+                    "checks": [],
+                });
+                let _ = self
+                    .db
+                    .update_export_result(&export_id, "failed", &err_report.to_string(), None, None)
+                    .await;
+            }
             return Err((code.clone(), msg.clone()));
         }
 
