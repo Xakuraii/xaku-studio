@@ -1,43 +1,70 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
+  AudioDspConfig,
   AudioMixConfig,
   DialogueSegmentRecord,
   SubtitleStyleRecord,
 } from "@xakustudio/shared";
 import {
+  Activity,
   AudioWaveform,
+  Clapperboard,
+  Download,
+  Eye,
+  Film,
   Layers,
+  Maximize2,
   Pause,
   Play,
+  Redo2,
   RefreshCw,
   Save,
   Sliders,
+  Sparkles,
+  Undo2,
   Volume2,
   Wand2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import {
+  analyzeDialogueTiming,
+  applyLipsyncSegment,
   buildProjectAudioMix,
+  checkLipsyncCompatibility,
+  clusterVisualCharacters,
+  confirmVisualCharacter,
+  convertVoiceAudio,
+  detectProjectScenes,
+  exportProjectAudio,
+  generateVideoProxy,
   getAudioMixState,
   getProjectSummary,
   getSegmentAudioUrls,
   getTranscript,
   isTauriRuntime,
+  listAudioTracks,
+  listCharacters,
   listProjects,
+  listProjectScenes,
   listSubtitles,
   listSubtitleStyles,
+  listVisualCharacters,
   separateProjectAudio,
   subscribeSchedulerEvents,
   syncSegmentPreview,
   synthesizeSegmentTts,
   updateSegmentSync,
   updateSegmentTranslation,
+  upsertAudioTrack,
 } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
+import { useHistoryStore } from "@/stores/historyStore";
 
 type MonitorBus = "dubbed" | "dialogue" | "bgm" | "vocals" | "original";
 
@@ -68,12 +95,48 @@ export function ManualStudioView() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const busAudioRef = useRef<HTMLAudioElement | null>(null);
   const lineAudioRef = useRef<HTMLAudioElement | null>(null);
+  const waveformCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const pushHistory = useHistoryStore((s) => s.push);
+  const undoHistory = useHistoryStore((s) => s.undo);
+  const redoHistory = useHistoryStore((s) => s.redo);
+  const canUndo = useHistoryStore((s) => s.past.length > 0);
+  const canRedo = useHistoryStore((s) => s.future.length > 0);
+  const jumpTarget = useAppStore((s) => s.jumpTarget);
+  const clearJumpTarget = useAppStore((s) => s.clearJumpTarget);
 
   const [monitorBus, setMonitorBus] = useState<MonitorBus>("dubbed");
   const [playheadMs, setPlayheadMs] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [timelineZoom, setTimelineZoom] = useState(1);
   const [selectedSegId, setSelectedSegId] = useState<string | null>(null);
+  const [multiSegIds, setMultiSegIds] = useState<string[]>([]);
+  const [useProxyVideo, setUseProxyVideo] = useState(false);
+  const [proxyUrl, setProxyUrl] = useState<string | null>(null);
+  const [fourStemsMode, setFourStemsMode] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [audioExportSource, setAudioExportSource] = useState("dubbed_mix");
+  const [audioExportFormat, setAudioExportFormat] = useState<"wav" | "mp3" | "aac" | "flac">("wav");
+  const [dspConfig, setDspConfig] = useState<AudioDspConfig>({
+    noise_reduction: false,
+    eq_low_db: 0,
+    eq_mid_db: 0,
+    eq_high_db: 0,
+    compressor: false,
+    loudnorm: true,
+    limiter: true,
+    gain_db: 0,
+    pan: 0,
+  });
+  const [vcTargetRef, setVcTargetRef] = useState("");
+  const [vcPitchSemitones, setVcPitchSemitones] = useState(0);
+  const [vcFormantRatio, setVcFormantRatio] = useState(1.0);
+  const [vcPreviewUrl, setVcPreviewUrl] = useState<string | null>(null);
+  const [lipsyncCharConfirmed, setLipsyncCharConfirmed] = useState(false);
+  const [lipsyncInfo, setLipsyncInfo] = useState<Record<string, unknown> | null>(null);
 
   const [startMsDraft, setStartMsDraft] = useState(0);
   const [endMsDraft, setEndMsDraft] = useState(1000);
@@ -141,6 +204,43 @@ export function ManualStudioView() {
     queryFn: () => listSubtitles(activeProjectId!),
     enabled: inTauri && Boolean(activeProjectId),
   });
+
+  const tracksQuery = useQuery({
+    queryKey: ["studio", "tracks", activeProjectId],
+    queryFn: () => listAudioTracks(activeProjectId!),
+    enabled: inTauri && Boolean(activeProjectId),
+  });
+
+  const timingQuery = useQuery({
+    queryKey: ["studio", "timing", activeProjectId],
+    queryFn: () => analyzeDialogueTiming(activeProjectId!),
+    enabled: inTauri && Boolean(activeProjectId),
+  });
+
+  const scenesQuery = useQuery({
+    queryKey: ["vision", "scenes", activeProjectId],
+    queryFn: () => listProjectScenes(activeProjectId!),
+    enabled: inTauri && Boolean(activeProjectId),
+  });
+
+  const visualCharsQuery = useQuery({
+    queryKey: ["vision", "characters", activeProjectId],
+    queryFn: () => listVisualCharacters(activeProjectId!),
+    enabled: inTauri && Boolean(activeProjectId),
+  });
+
+  const globalCharsQuery = useQuery({
+    queryKey: ["characters", "list"],
+    queryFn: listCharacters,
+    enabled: inTauri,
+  });
+
+  useEffect(() => {
+    if (jumpTarget?.segmentId) {
+      setSelectedSegId(jumpTarget.segmentId);
+      clearJumpTarget();
+    }
+  }, [jumpTarget, clearJumpTarget]);
 
   useEffect(() => {
     if (mixQuery.data?.config) {
@@ -327,10 +427,18 @@ export function ManualStudioView() {
   const saveSyncMutation = useMutation({
     mutationFn: async () => {
       if (!selectedSegment) return;
+      const prevStart = selectedSegment.start_ms;
+      const prevEnd = selectedSegment.end_ms;
+      const prevMode = (selectedSegment.sync_mode === "natural" || selectedSegment.sync_mode === "manual" ? selectedSegment.sync_mode : "fit_tempo") as "fit_tempo" | "natural" | "manual";
+      const prevSpeed = selectedSegment.speed_ratio || 1.0;
+      const prevGain = selectedSegment.gain_db || 0.0;
+      const nextStart = Math.round(startMsDraft);
+      const nextEnd = Math.round(endMsDraft);
+
       await updateSegmentSync({
         segmentId: selectedSegment.id,
-        startMs: Math.round(startMsDraft),
-        endMs: Math.round(endMsDraft),
+        startMs: nextStart,
+        endMs: nextEnd,
         syncMode: syncModeDraft,
         speedRatio: speedDraft,
         gainDb: gainDraft,
@@ -338,12 +446,41 @@ export function ManualStudioView() {
       if (textDraft !== selectedSegment.translated_text) {
         await updateSegmentTranslation(selectedSegment.id, textDraft);
       }
+
+      pushHistory({
+        label: `Timing #${selectedSegment.segment_index + 1}`,
+        undo: async () => {
+          await updateSegmentSync({
+            segmentId: selectedSegment.id,
+            startMs: prevStart,
+            endMs: prevEnd,
+            syncMode: prevMode,
+            speedRatio: prevSpeed,
+            gainDb: prevGain,
+          });
+          await queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
+        },
+        redo: async () => {
+          await updateSegmentSync({
+            segmentId: selectedSegment.id,
+            startMs: nextStart,
+            endMs: nextEnd,
+            syncMode: syncModeDraft,
+            speedRatio: speedDraft,
+            gainDb: gainDraft,
+          });
+          await queryClient.invalidateQueries({ queryKey: ["transcript", activeProjectId] });
+        },
+      });
     },
     onSuccess: () => {
       setFeedback("Saved line timing, sync settings, and text.");
       if (activeProjectId) {
         queryClient.invalidateQueries({
           queryKey: ["transcript", activeProjectId],
+        });
+        queryClient.invalidateQueries({
+          queryKey: ["studio", "timing", activeProjectId],
         });
       }
     },
@@ -423,15 +560,59 @@ export function ManualStudioView() {
   });
 
   const separateMutation = useMutation({
-    mutationFn: () => separateProjectAudio(activeProjectId!),
+    mutationFn: () => separateProjectAudio(activeProjectId!, undefined, fourStemsMode),
     onSuccess: () => {
       setFeedback(
-        "Queued HDemucs background audio separation (BGM + SFX vs. original vocals)."
+        fourStemsMode
+          ? "Queued 4-stem HDemucs separation (vocals, drums, bass, other/SFX)."
+          : "Queued HDemucs background audio separation (BGM + SFX vs. original vocals)."
       );
     },
     onError: (e: unknown) => {
       setFeedback(e instanceof Error ? e.message : String(e));
     },
+  });
+
+  const proxyMutation = useMutation({
+    mutationFn: () => generateVideoProxy(activeProjectId!),
+    onSuccess: (res) => {
+      setProxyUrl(res.preview_url);
+      setUseProxyVideo(true);
+      setFeedback("Generated lightweight 720p editing proxy.");
+    },
+    onError: (e: unknown) => setFeedback(e instanceof Error ? e.message : String(e)),
+  });
+
+  const exportAudioMutation = useMutation({
+    mutationFn: () =>
+      exportProjectAudio({
+        projectId: activeProjectId!,
+        sourceKind: audioExportSource,
+        format: audioExportFormat,
+        dsp: dspConfig,
+      }),
+    onSuccess: (res) => {
+      setFeedback(`Exported ${res.format.toUpperCase()} audio: ${res.file_path}`);
+    },
+    onError: (e: unknown) => setFeedback(e instanceof Error ? e.message : String(e)),
+  });
+
+  const detectScenesMutation = useMutation({
+    mutationFn: () => detectProjectScenes(activeProjectId!),
+    onSuccess: (res) => {
+      setFeedback(`Detected ${res.length} scene boundaries.`);
+      queryClient.invalidateQueries({ queryKey: ["vision", "scenes", activeProjectId] });
+    },
+    onError: (e: unknown) => setFeedback(e instanceof Error ? e.message : String(e)),
+  });
+
+  const clusterVisualMutation = useMutation({
+    mutationFn: () => clusterVisualCharacters(activeProjectId!),
+    onSuccess: (res) => {
+      setFeedback(`Grouped ${res.length} recurring visual character appearance clusters.`);
+      queryClient.invalidateQueries({ queryKey: ["vision", "characters", activeProjectId] });
+    },
+    onError: (e: unknown) => setFeedback(e instanceof Error ? e.message : String(e)),
   });
 
   const buildMixMutation = useMutation({
@@ -476,6 +657,50 @@ export function ManualStudioView() {
   const dubbedBars = useMemo(() => sampleWave(dubbedWave, 140), [dubbedWave]);
   const bgmBars = useMemo(() => sampleWave(bgmWave, 140), [bgmWave]);
 
+  useEffect(() => {
+    const canvas = waveformCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
+    ctx.fillRect(0, 0, w, h);
+    const drawWave = (peaks: number[], color: string, yCenter: number, ampScale: number) => {
+      if (peaks.length === 0) return;
+      ctx.fillStyle = color;
+      const barW = Math.max(1.5, w / peaks.length);
+      peaks.forEach((p, idx) => {
+        const bh = Math.max(2, Math.min(ampScale, p * ampScale));
+        ctx.fillRect(idx * barW, yCenter - bh / 2, Math.max(1, barW - 0.5), bh);
+      });
+    };
+    drawWave(origBars, "rgba(148, 163, 184, 0.55)", h * 0.3, h * 0.42);
+    drawWave(dubbedBars, "rgba(59, 130, 246, 0.85)", h * 0.72, h * 0.42);
+    const px = Math.min(w - 1, Math.max(0, (playheadMs / totalDurationMs) * w));
+    ctx.fillStyle = "#3b82f6";
+    ctx.fillRect(px, 0, 2, h);
+  }, [origBars, dubbedBars, playheadMs, totalDurationMs, timelineZoom]);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+    if (busAudioRef.current) busAudioRef.current.playbackRate = playbackRate;
+  }, [playbackRate]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    let raf = 0;
+    const tick = () => {
+      if (videoRef.current) {
+        setPlayheadMs(Math.round(videoRef.current.currentTime * 1000));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying]);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -499,6 +724,16 @@ export function ManualStudioView() {
               )}
             </select>
 
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fourStemsMode}
+                onChange={(e) => setFourStemsMode(e.target.checked)}
+                className="accent-primary"
+              />
+              4-Stem
+            </label>
+
             <Button
               size="sm"
               variant="secondary"
@@ -509,6 +744,35 @@ export function ManualStudioView() {
               {separateMutation.isPending
                 ? "Queuing..."
                 : "Separate Vocals & BGM"}
+            </Button>
+
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!inTauri || !activeProjectId || proxyMutation.isPending}
+              onClick={() => proxyMutation.mutate()}
+            >
+              <Film className="h-3.5 w-3.5" />
+              {proxyMutation.isPending ? "Proxy…" : "720p Proxy"}
+            </Button>
+
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!canUndo}
+              title="Undo timing edit"
+              onClick={() => void undoHistory()}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!canRedo}
+              title="Redo timing edit"
+              onClick={() => void redoHistory()}
+            >
+              <Redo2 className="h-3.5 w-3.5" />
             </Button>
 
             <Button
@@ -570,11 +834,11 @@ export function ManualStudioView() {
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="relative overflow-hidden rounded-lg border border-border bg-black">
+            <div ref={previewWrapRef} className="relative overflow-hidden rounded-lg border border-border bg-black">
               {summaryQuery.data?.source_preview_url ? (
                 <video
                   ref={videoRef}
-                  src={summaryQuery.data.source_preview_url}
+                  src={useProxyVideo && proxyUrl ? proxyUrl : summaryQuery.data.source_preview_url}
                   className="aspect-video w-full object-contain"
                   muted={monitorBus !== "original" && Boolean(activeBusUrl)}
                   onTimeUpdate={(e) => {
@@ -662,6 +926,37 @@ export function ManualStudioView() {
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">
                   {formatTimeMs(playheadMs)} / {formatTimeMs(totalDurationMs)}
                 </span>
+                <select
+                  aria-label="Playback speed"
+                  value={playbackRate}
+                  onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                  className="rounded border border-border bg-surface px-1.5 py-0.5 text-xs"
+                >
+                  <option value={0.5}>0.5x</option>
+                  <option value={0.75}>0.75x</option>
+                  <option value={1.0}>1.0x</option>
+                  <option value={1.25}>1.25x</option>
+                  <option value={1.5}>1.5x</option>
+                </select>
+                {proxyUrl && (
+                  <label className="flex items-center gap-1 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={useProxyVideo}
+                      onChange={(e) => setUseProxyVideo(e.target.checked)}
+                      className="accent-primary"
+                    />
+                    Proxy
+                  </label>
+                )}
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title="Fullscreen video preview"
+                  onClick={() => void previewWrapRef.current?.requestFullscreen?.()}
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </Button>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -818,12 +1113,51 @@ export function ManualStudioView() {
               <Sliders className="h-4 w-4 text-primary" />
               Multi-Track Waveform & Dialogue Timeline
             </span>
-            <span className="font-mono text-xs font-normal text-muted-foreground">
-              {segments.length} dialogue segments
+            <span className="flex items-center gap-2 font-mono text-xs font-normal text-muted-foreground">
+              {timingQuery.data && (
+                <Badge tone={timingQuery.data.excessive_stretch_count > 0 || timingQuery.data.overlap_count > 0 ? "warning" : "success"}>
+                  {timingQuery.data.excessive_stretch_count} stretch warnings · {timingQuery.data.overlap_count} overlaps
+                </Badge>
+              )}
+              <Button size="icon" variant="ghost" onClick={() => setTimelineZoom((z) => Math.max(1, z - 0.5))}>
+                <ZoomOut className="h-3.5 w-3.5" />
+              </Button>
+              <span>{timelineZoom.toFixed(1)}x</span>
+              <Button size="icon" variant="ghost" onClick={() => setTimelineZoom((z) => Math.min(6, z + 0.5))}>
+                <ZoomIn className="h-3.5 w-3.5" />
+              </Button>
+              <span>{segments.length} dialogue segments</span>
             </span>
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          <div className="overflow-x-auto">
+            <canvas
+              ref={waveformCanvasRef}
+              width={Math.round(920 * timelineZoom)}
+              height={84}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                seekToMs(ratio * totalDurationMs);
+              }}
+              className="h-20 w-full min-w-full cursor-pointer rounded border border-border"
+            />
+          </div>
+          {(scenesQuery.data ?? []).length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {(scenesQuery.data ?? []).map((sc) => (
+                <button
+                  key={sc.record.id}
+                  type="button"
+                  onClick={() => seekToMs(sc.record.start_ms)}
+                  className="rounded border border-border bg-surface-elevated px-2 py-0.5 hover:border-primary cursor-pointer"
+                >
+                  Scene {sc.record.scene_index + 1} ({formatTimeMs(sc.record.start_ms)})
+                </button>
+              ))}
+            </div>
+          )}
           <div
             role="region"
             aria-label="Timeline Scrubber"
@@ -938,6 +1272,15 @@ export function ManualStudioView() {
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedSegId(seg.id);
+                        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                          setMultiSegIds((prev) =>
+                            prev.includes(seg.id)
+                              ? prev.filter((id) => id !== seg.id)
+                              : [...prev, seg.id]
+                          );
+                        } else {
+                          setMultiSegIds([seg.id]);
+                        }
                         seekToMs(seg.start_ms);
                       }}
                       title={`${speakerNameMap.get(seg.speaker_id ?? "") ?? "Speaker"}: ${
@@ -945,7 +1288,7 @@ export function ManualStudioView() {
                       }`}
                       style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                       className={`absolute top-1.5 bottom-1.5 overflow-hidden rounded border px-1.5 text-left text-[10px] font-medium transition-all cursor-pointer ${colorCls} ${
-                        active ? "ring-2 ring-primary" : ""
+                        active || multiSegIds.includes(seg.id) ? "ring-2 ring-primary" : ""
                       } ${overflows ? "border-amber-400" : ""}`}
                     >
                       <span className="block truncate">
@@ -1157,6 +1500,325 @@ export function ManualStudioView() {
           )}
         </CardContent>
       </Card>
+
+      {/* Multitrack Audio DSP, Stems & Export + Scene/Vision/Lip-Sync/VC */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Activity className="h-4 w-4 text-primary" />
+              Audio Studio: Multitrack DSP &amp; Stem Export ({tracksQuery.data?.length ?? 0})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            {(tracksQuery.data ?? []).map((tr) => (
+              <div key={tr.id} className="flex items-center justify-between gap-2 rounded border border-border bg-surface p-2">
+                <span className="font-medium">{tr.name} ({tr.track_type})</span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant={tr.muted ? "danger" : "secondary"}
+                    onClick={() =>
+                      upsertAudioTrack({ ...tr, muted: tr.muted ? 0 : 1 }).then(() =>
+                        queryClient.invalidateQueries({ queryKey: ["studio", "tracks", activeProjectId] })
+                      )
+                    }
+                  >
+                    M
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={tr.solo ? "default" : "secondary"}
+                    onClick={() =>
+                      upsertAudioTrack({ ...tr, solo: tr.solo ? 0 : 1 }).then(() =>
+                        queryClient.invalidateQueries({ queryKey: ["studio", "tracks", activeProjectId] })
+                      )
+                    }
+                  >
+                    S
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dspConfig.noise_reduction}
+                  onChange={(e) => setDspConfig((d) => ({ ...d, noise_reduction: e.target.checked }))}
+                  className="accent-primary"
+                />
+                Noise Reduction (afftdn)
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dspConfig.compressor}
+                  onChange={(e) => setDspConfig((d) => ({ ...d, compressor: e.target.checked }))}
+                  className="accent-primary"
+                />
+                Compressor
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dspConfig.loudnorm}
+                  onChange={(e) => setDspConfig((d) => ({ ...d, loudnorm: e.target.checked }))}
+                  className="accent-primary"
+                />
+                Loudnorm (-16 LUFS)
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dspConfig.limiter}
+                  onChange={(e) => setDspConfig((d) => ({ ...d, limiter: e.target.checked }))}
+                  className="accent-primary"
+                />
+                Peak Limiter
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span>Low EQ ({dspConfig.eq_low_db}dB)</span>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  value={dspConfig.eq_low_db}
+                  onChange={(e) => setDspConfig((d) => ({ ...d, eq_low_db: Number(e.target.value) }))}
+                  className="w-full accent-primary"
+                />
+              </label>
+              <label className="space-y-1">
+                <span>Mid EQ ({dspConfig.eq_mid_db}dB)</span>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  value={dspConfig.eq_mid_db}
+                  onChange={(e) => setDspConfig((d) => ({ ...d, eq_mid_db: Number(e.target.value) }))}
+                  className="w-full accent-primary"
+                />
+              </label>
+              <label className="space-y-1">
+                <span>High EQ ({dspConfig.eq_high_db}dB)</span>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  value={dspConfig.eq_high_db}
+                  onChange={(e) => setDspConfig((d) => ({ ...d, eq_high_db: Number(e.target.value) }))}
+                  className="w-full accent-primary"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <select
+                aria-label="Audio export source"
+                value={audioExportSource}
+                onChange={(e) => setAudioExportSource(e.target.value)}
+                className="rounded border border-border bg-surface px-2 py-1"
+              >
+                <option value="dubbed_mix">Full Dubbed Mix</option>
+                <option value="dialogue_bus">Dialogue Bus</option>
+                <option value="bgm_stem">BGM Stem</option>
+                <option value="vocals_stem">Vocals Stem</option>
+                <option value="drums_stem">Drums Stem</option>
+                <option value="other_stem">Other/SFX Stem</option>
+              </select>
+              <select
+                aria-label="Audio export format"
+                value={audioExportFormat}
+                onChange={(e) => setAudioExportFormat(e.target.value as "wav" | "mp3" | "aac" | "flac")}
+                className="rounded border border-border bg-surface px-2 py-1"
+              >
+                <option value="wav">WAV</option>
+                <option value="mp3">MP3</option>
+                <option value="aac">AAC</option>
+                <option value="flac">FLAC</option>
+              </select>
+              <Button
+                size="sm"
+                disabled={!inTauri || !activeProjectId || exportAudioMutation.isPending}
+                onClick={() => exportAudioMutation.mutate()}
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Audio
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Clapperboard className="h-4 w-4 text-primary" />
+              Scene Detection, Visual Characters, Lip-Sync &amp; Voice Conversion
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri || !activeProjectId || detectScenesMutation.isPending}
+                onClick={() => detectScenesMutation.mutate()}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Detect Scenes ({scenesQuery.data?.length ?? 0})
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri || !activeProjectId || clusterVisualMutation.isPending}
+                onClick={() => clusterVisualMutation.mutate()}
+              >
+                Cluster Visual Characters ({visualCharsQuery.data?.length ?? 0})
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri}
+                onClick={() =>
+                  checkLipsyncCompatibility()
+                    .then((info) => setLipsyncInfo(info))
+                    .catch((e) => setFeedback(String(e)))
+                }
+              >
+                Check Lip-Sync HW
+              </Button>
+            </div>
+
+            {(visualCharsQuery.data ?? []).length > 0 && (
+              <div className="max-h-28 space-y-1 overflow-y-auto">
+                {(visualCharsQuery.data ?? []).map((vc) => (
+                  <div key={vc.record.id} className="flex items-center justify-between gap-2 rounded border border-border bg-surface px-2 py-1">
+                    <span>{vc.record.label} ({Math.round(vc.record.confidence * 100)}%)</span>
+                    <select
+                      value={vc.record.character_id ?? ""}
+                      onChange={(e) =>
+                        confirmVisualCharacter(vc.record.id, e.target.value || null, true).then(() =>
+                          queryClient.invalidateQueries({ queryKey: ["vision", "characters", activeProjectId] })
+                        )
+                      }
+                      className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 text-[11px]"
+                    >
+                      <option value="">Assign character...</option>
+                      {(globalCharsQuery.data ?? []).map((c) => (
+                        <option key={c.character.id} value={c.character.id}>
+                          {c.character.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2 rounded border border-border bg-surface p-2.5">
+              <div className="font-medium text-foreground">
+                Optional Lip-Sync (Character-Confirmed Only)
+              </div>
+              {lipsyncInfo && (
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  {JSON.stringify(lipsyncInfo)}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lipsyncCharConfirmed}
+                    onChange={(e) => setLipsyncCharConfirmed(e.target.checked)}
+                    className="accent-primary"
+                  />
+                  Confirm active speaker owns face region
+                </label>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!inTauri || !activeProjectId || !lipsyncCharConfirmed}
+                  onClick={() =>
+                    applyLipsyncSegment({
+                      projectId: activeProjectId!,
+                      characterConfirmed: lipsyncCharConfirmed,
+                      faceBbox: { x: 0.25, y: 0.15, width: 0.5, height: 0.6 },
+                    })
+                      .then((r) => setFeedback(`Lip-sync result: ${JSON.stringify(r)}`))
+                      .catch((e) => setFeedback(String(e)))
+                  }
+                >
+                  Apply Lip-Sync
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded border border-border bg-surface p-2.5">
+              <div className="flex items-center gap-1.5 font-medium text-foreground">
+                <Sparkles className="h-3.5 w-3.5 text-primary" />
+                Voice Conversion (Separate from TTS Cloning)
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={vcTargetRef}
+                  onChange={(e) => setVcTargetRef(e.target.value)}
+                  placeholder="Optional target WAV"
+                  className="rounded border border-border bg-surface-elevated px-2 py-1"
+                />
+                <input
+                  type="number"
+                  step={1}
+                  min={-12}
+                  max={12}
+                  value={vcPitchSemitones}
+                  onChange={(e) => setVcPitchSemitones(Number(e.target.value))}
+                  title="Pitch shift (semitones)"
+                  className="rounded border border-border bg-surface-elevated px-2 py-1"
+                />
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.7}
+                  max={1.4}
+                  value={vcFormantRatio}
+                  onChange={(e) => setVcFormantRatio(Number(e.target.value))}
+                  title="Formant ratio"
+                  className="rounded border border-border bg-surface-elevated px-2 py-1"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!inTauri || !activeProjectId || !selectedSegment?.tts_audio_path}
+                  onClick={() =>
+                    convertVoiceAudio({
+                      projectId: activeProjectId!,
+                      sourceAudioPath: selectedSegment!.tts_audio_path!,
+                      targetReferencePath: vcTargetRef || undefined,
+                      pitchShiftSemitones: vcPitchSemitones,
+                      formantShiftRatio: vcFormantRatio,
+                    })
+                      .then((res) => {
+                        setVcPreviewUrl(res.preview_url);
+                        setFeedback(res.note);
+                      })
+                      .catch((e) => setFeedback(String(e)))
+                  }
+                >
+                  Convert Selected Line Audio
+                </Button>
+                {vcPreviewUrl && <audio controls src={vcPreviewUrl} className="h-7" />}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

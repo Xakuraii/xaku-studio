@@ -5,7 +5,10 @@ import type {
   VideoExportConfig,
 } from "@xakustudio/shared";
 import {
+  AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
+  ClipboardCheck,
   Film,
   RefreshCw,
   ShieldCheck,
@@ -25,6 +28,7 @@ import {
   listScheduledTasks,
   listSubtitleStyles,
   revalidateExport,
+  runProjectQaReport,
   startVideoExport,
   subscribeSchedulerEvents,
 } from "@/lib/tauri";
@@ -61,6 +65,7 @@ export function ExportQaView() {
   const queryClient = useQueryClient();
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
+  const jumpToSegmentOrSubtitle = useAppStore((s) => s.jumpToSegmentOrSubtitle);
 
   const [selectedExportId, setSelectedExportId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -75,6 +80,12 @@ export function ExportQaView() {
     mask_bottom_subtitle_bar: false,
     mask_height_pct: 0.14,
     output_filename: null,
+    container: "mp4",
+    video_codec: "h264",
+    resolution: "original",
+    fps: null,
+    video_bitrate_kbps: null,
+    exclude_embedded_subtitles: true,
   });
 
   useEffect(() => {
@@ -144,6 +155,12 @@ export function ExportQaView() {
   const tasksQuery = useQuery({
     queryKey: ["tasks", activeProjectId],
     queryFn: () => listScheduledTasks(activeProjectId ?? undefined),
+    enabled: inTauri && Boolean(activeProjectId),
+  });
+
+  const projectQaQuery = useQuery({
+    queryKey: ["qa", "project", activeProjectId],
+    queryFn: () => runProjectQaReport(activeProjectId!),
     enabled: inTauri && Boolean(activeProjectId),
   });
 
@@ -307,6 +324,84 @@ export function ExportQaView() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Container
+                </label>
+                <select
+                  aria-label="Container Format"
+                  className="w-full rounded border border-border bg-surface px-2 py-1.5 text-foreground"
+                  value={config.container ?? "mp4"}
+                  onChange={(e) =>
+                    setConfig((c) => ({ ...c, container: e.target.value as "mp4" | "mkv" | "webm" }))
+                  }
+                >
+                  <option value="mp4">MP4</option>
+                  <option value="mkv">MKV</option>
+                  <option value="webm">WebM</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Codec
+                </label>
+                <select
+                  aria-label="Video Codec"
+                  className="w-full rounded border border-border bg-surface px-2 py-1.5 text-foreground"
+                  value={config.video_codec ?? "h264"}
+                  onChange={(e) =>
+                    setConfig((c) => ({ ...c, video_codec: e.target.value as VideoExportConfig["video_codec"] }))
+                  }
+                >
+                  <option value="h264">H.264</option>
+                  <option value="h265">H.265 / HEVC</option>
+                  <option value="av1">AV1</option>
+                  <option value="vp9">VP9 (WebM)</option>
+                  <option value="copy">Direct Copy (Fast)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Resolution
+                </label>
+                <select
+                  aria-label="Resolution"
+                  className="w-full rounded border border-border bg-surface px-2 py-1.5 text-foreground"
+                  value={config.resolution ?? "original"}
+                  onChange={(e) =>
+                    setConfig((c) => ({ ...c, resolution: e.target.value as VideoExportConfig["resolution"] }))
+                  }
+                >
+                  <option value="original">Original</option>
+                  <option value="1080p">1080p</option>
+                  <option value="720p">720p</option>
+                  <option value="480p">480p</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  FPS
+                </label>
+                <select
+                  aria-label="Frame Rate"
+                  className="w-full rounded border border-border bg-surface px-2 py-1.5 text-foreground"
+                  value={config.fps ?? ""}
+                  onChange={(e) =>
+                    setConfig((c) => ({
+                      ...c,
+                      fps: e.target.value ? Number(e.target.value) : null,
+                    }))
+                  }
+                >
+                  <option value="">Source FPS</option>
+                  <option value="24">24 fps</option>
+                  <option value="30">30 fps</option>
+                  <option value="60">60 fps</option>
+                </select>
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-muted-foreground">
@@ -487,6 +582,21 @@ export function ExportQaView() {
                 </div>
               )}
             </div>
+
+            <label className="flex items-center gap-2 text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.exclude_embedded_subtitles ?? true}
+                onChange={(e) =>
+                  setConfig((c) => ({
+                    ...c,
+                    exclude_embedded_subtitles: e.target.checked,
+                  }))
+                }
+                className="accent-primary"
+              />
+              <span>Exclude original embedded source subtitle tracks during export</span>
+            </label>
 
             <div>
               <label className="mb-1 block text-muted-foreground">
@@ -689,6 +799,86 @@ export function ExportQaView() {
                 </div>
               );
             })
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Automated Pre-Export Project Quality Checks */}
+      <Card>
+        <CardHeader className="flex-row items-center justify-between pb-2">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ClipboardCheck className="h-4 w-4 text-primary" />
+            Automated Project QA ({projectQaQuery.data?.error_count ?? 0} errors ·{" "}
+            {projectQaQuery.data?.warning_count ?? 0} warnings)
+          </CardTitle>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!inTauri || !activeProjectId || projectQaQuery.isFetching}
+            onClick={() => void projectQaQuery.refetch()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Run Project QA
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-2 text-xs">
+          {projectQaQuery.data ? (
+            <>
+              <p className="text-muted-foreground">{projectQaQuery.data.disclaimer}</p>
+              {projectQaQuery.data.issues.length === 0 ? (
+                <div className="flex items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Checked {projectQaQuery.data.checked_segments} segments and{" "}
+                  {projectQaQuery.data.checked_subtitles} subtitles: no structural issues detected.
+                </div>
+              ) : (
+                <div className="max-h-60 space-y-1.5 overflow-y-auto">
+                  {projectQaQuery.data.issues.map((issue) => (
+                    <div
+                      key={issue.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-surface px-2.5 py-2"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <AlertTriangle
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              issue.severity === "error" ? "text-red-400" : "text-amber-400"
+                            }`}
+                          />
+                          <span className="font-medium">{issue.title}</span>
+                          <Badge tone={issue.severity === "error" ? "danger" : "warning"}>
+                            {issue.category}
+                          </Badge>
+                        </div>
+                        <div className="text-muted-foreground">{issue.detail}</div>
+                      </div>
+                      {(issue.segment_id || issue.subtitle_id) && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            jumpToSegmentOrSubtitle(
+                              issue.subtitle_id ? "subtitles" : "manual-studio",
+                              {
+                                segmentId: issue.segment_id,
+                                subtitleId: issue.subtitle_id,
+                              }
+                            )
+                          }
+                        >
+                          Fix Line
+                          <ArrowUpRight className="h-3 w-3" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-muted-foreground">
+              Select a project to inspect missing translations, dialogue overlaps, Khmer wrapping issues, or audio gaps before exporting.
+            </p>
           )}
         </CardContent>
       </Card>

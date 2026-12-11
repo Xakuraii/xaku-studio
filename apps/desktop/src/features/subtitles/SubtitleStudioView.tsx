@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { SubtitleRecord, SubtitleStyleRecord } from "@xakustudio/shared";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { SubtitleMaskRecord, SubtitleRecord, SubtitleStyleRecord } from "@xakustudio/shared";
 import {
   Captions,
   Download,
+  Eye,
   Plus,
   RefreshCw,
   Save,
+  ScanText,
+  SquareDashedBottom,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,13 +20,21 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import {
   deleteSubtitleCue,
+  deleteSubtitleMask,
+  detectBurnedInSubtitles,
   exportSubtitles,
+  extractEmbeddedSubtitle,
+  importSubtitlesFile,
   isTauriRuntime,
   listProjects,
+  listSubtitleMasks,
   listSubtitles,
   listSubtitleStyles,
+  listSystemKhmerFonts,
+  previewSubtitleMask,
   syncSubtitlesFromSegments,
   upsertSubtitleCue,
+  upsertSubtitleMask,
   upsertSubtitleStyle,
 } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
@@ -50,6 +63,15 @@ export function SubtitleStudioView() {
     content: string;
   } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [maskPreviewUrls, setMaskPreviewUrls] = useState<{
+    before_url: string;
+    after_url: string;
+    experimental_inpaint_used: boolean;
+  } | null>(null);
+  const [maskTimeMs, setMaskTimeMs] = useState(1500);
+  const [newMaskMode, setNewMaskMode] = useState<"solid" | "blur" | "pixelate" | "crop" | "inpaint">("blur");
+  const [newMaskY, setNewMaskY] = useState(0.82);
+  const [newMaskHeight, setNewMaskHeight] = useState(0.14);
 
   const [styleDraft, setStyleDraft] = useState<SubtitleStyleRecord>({
     id: "default-khmer",
@@ -66,6 +88,12 @@ export function SubtitleStudioView() {
     bg_opacity: 0.45,
     alignment: 2,
     margin_v: 36,
+    bg_color: "#000000",
+    margin_l: 24,
+    margin_r: 24,
+    line_spacing: 4,
+    max_chars_per_line: 38,
+    safe_area_pct: 5,
     is_default: 1,
   });
 
@@ -92,6 +120,90 @@ export function SubtitleStudioView() {
     queryFn: () => listSubtitles(activeProjectId!),
     enabled: inTauri && Boolean(activeProjectId),
   });
+
+  const khmerFontsQuery = useQuery({
+    queryKey: ["subtitles", "khmer-fonts"],
+    queryFn: listSystemKhmerFonts,
+    enabled: inTauri,
+  });
+
+  const masksQuery = useQuery({
+    queryKey: ["subtitles", "masks", activeProjectId],
+    queryFn: () => listSubtitleMasks(activeProjectId!),
+    enabled: inTauri && Boolean(activeProjectId),
+  });
+
+  const ocrDetectMutation = useMutation({
+    mutationFn: () => detectBurnedInSubtitles(activeProjectId!, 2.0),
+    onSuccess: (items) => {
+      setFeedback(`Detected ${items.length} burned-in subtitle segments via RapidOCR.`);
+      queryClient.invalidateQueries({ queryKey: ["subtitles", "list", activeProjectId] });
+    },
+    onError: (e: unknown) => setFeedback(e instanceof Error ? e.message : String(e)),
+  });
+
+  const addMaskMutation = useMutation({
+    mutationFn: () => {
+      const record: SubtitleMaskRecord = {
+        id: `mask-${Date.now()}`,
+        project_id: activeProjectId!,
+        episode_id: null,
+        start_ms: 0,
+        end_ms: 3600000,
+        x: 0.04,
+        y: newMaskY,
+        width: 0.92,
+        height: newMaskHeight,
+        mode: newMaskMode,
+        color: "#000000",
+        blur_strength: 12,
+        tracked_keyframes_json: "[]",
+        enabled: 1,
+        created_at: new Date().toISOString(),
+      };
+      return upsertSubtitleMask(record);
+    },
+    onSuccess: () => {
+      setFeedback("Saved subtitle region mask.");
+      queryClient.invalidateQueries({ queryKey: ["subtitles", "masks", activeProjectId] });
+    },
+    onError: (e: unknown) => setFeedback(e instanceof Error ? e.message : String(e)),
+  });
+
+  const previewMaskMutation = useMutation({
+    mutationFn: () =>
+      previewSubtitleMask(activeProjectId!, maskTimeMs, masksQuery.data ?? []),
+    onSuccess: (res) => setMaskPreviewUrls(res),
+    onError: (e: unknown) => setFeedback(e instanceof Error ? e.message : String(e)),
+  });
+
+  async function handleImportSubtitleFile() {
+    if (!inTauri || !activeProjectId) return;
+    const picked = await open({
+      multiple: false,
+      title: "Import SRT, WebVTT, or ASS Subtitles",
+      filters: [{ name: "Subtitles", extensions: ["srt", "vtt", "ass"] }],
+    });
+    if (typeof picked !== "string") return;
+    try {
+      const ext = picked.toLowerCase().endsWith(".vtt")
+        ? "vtt"
+        : picked.toLowerCase().endsWith(".ass")
+          ? "ass"
+          : "srt";
+      const resp = await fetch(`asset://localhost/${encodeURIComponent(picked)}`);
+      const text = resp.ok ? await resp.text() : "";
+      if (!text.trim()) {
+        setFeedback("Could not read subtitle file or file is empty.");
+        return;
+      }
+      const imported = await importSubtitlesFile(activeProjectId, ext, text);
+      setFeedback(`Imported ${imported.length} cues from ${ext.toUpperCase()}.`);
+      queryClient.invalidateQueries({ queryKey: ["subtitles", "list", activeProjectId] });
+    } catch (err) {
+      setFeedback(String(err));
+    }
+  }
 
   useEffect(() => {
     if (stylesQuery.data && stylesQuery.data.length > 0) {
@@ -292,16 +404,34 @@ export function SubtitleStudioView() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-muted-foreground">
-                  Font Family
+                  Khmer Font Family
                 </label>
-                <input
-                  type="text"
-                  className="w-full rounded border border-border bg-surface px-2.5 py-1.5 text-foreground"
-                  value={styleDraft.font_family}
-                  onChange={(e) =>
-                    setStyleDraft((s) => ({ ...s, font_family: e.target.value }))
-                  }
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    className="min-w-0 flex-1 rounded border border-border bg-surface px-2.5 py-1.5 text-foreground"
+                    value={styleDraft.font_family}
+                    onChange={(e) =>
+                      setStyleDraft((s) => ({ ...s, font_family: e.target.value }))
+                    }
+                  />
+                  {khmerFontsQuery.data && khmerFontsQuery.data.length > 0 && (
+                    <select
+                      aria-label="System Khmer Fonts"
+                      value={styleDraft.font_family}
+                      onChange={(e) =>
+                        setStyleDraft((s) => ({ ...s, font_family: e.target.value }))
+                      }
+                      className="w-32 rounded border border-border bg-surface px-1.5 py-1 text-[11px]"
+                    >
+                      {khmerFontsQuery.data.map((f) => (
+                        <option key={f.filename} value={f.family}>
+                          {f.family}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-muted-foreground">
@@ -434,7 +564,68 @@ export function SubtitleStudioView() {
               </div>
             </div>
 
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Background Color
+                </label>
+                <input
+                  type="color"
+                  className="h-8 w-full rounded border border-border bg-surface p-0.5 cursor-pointer"
+                  value={styleDraft.bg_color ?? "#000000"}
+                  onChange={(e) =>
+                    setStyleDraft((s) => ({ ...s, bg_color: e.target.value }))
+                  }
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Wrap Chars/Line ({styleDraft.max_chars_per_line ?? 38})
+                </label>
+                <input
+                  type="number"
+                  min={18}
+                  max={80}
+                  value={styleDraft.max_chars_per_line ?? 38}
+                  onChange={(e) =>
+                    setStyleDraft((s) => ({
+                      ...s,
+                      max_chars_per_line: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full rounded border border-border bg-surface px-2 py-1 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Line Spacing ({styleDraft.line_spacing ?? 4}px)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  value={styleDraft.line_spacing ?? 4}
+                  onChange={(e) =>
+                    setStyleDraft((s) => ({
+                      ...s,
+                      line_spacing: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full rounded border border-border bg-surface px-2 py-1 text-xs"
+                />
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2 pt-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={handleImportSubtitleFile}
+                disabled={!inTauri || !activeProjectId}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import Subtitles
+              </Button>
               {(["srt", "vtt", "ass"] as const).map((fmt) => (
                 <Button
                   key={fmt}
@@ -516,6 +707,146 @@ export function SubtitleStudioView() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Burned-In OCR & Subtitle Masking Studio */}
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-2">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <SquareDashedBottom className="h-4 w-4 text-primary" />
+            Original Burned-In Subtitles: OCR &amp; Masking ({masksQuery.data?.length ?? 0})
+          </CardTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!inTauri || !activeProjectId || ocrDetectMutation.isPending}
+              onClick={() => ocrDetectMutation.mutate()}
+            >
+              <ScanText className="h-3.5 w-3.5" />
+              {ocrDetectMutation.isPending ? "Scanning OCR…" : "Detect Burned-In OCR"}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!inTauri || !activeProjectId}
+              onClick={() =>
+                extractEmbeddedSubtitle(activeProjectId!, 0)
+                  .then((items) => {
+                    setFeedback(`Extracted ${items.length} embedded subtitle cues.`);
+                    queryClient.invalidateQueries({ queryKey: ["subtitles", "list", activeProjectId] });
+                  })
+                  .catch((err) => setFeedback(String(err)))
+              }
+            >
+              Extract Embedded Track 0
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
+            <select
+              aria-label="Subtitle mask mode"
+              value={newMaskMode}
+              onChange={(e) =>
+                setNewMaskMode(
+                  e.target.value as "solid" | "blur" | "pixelate" | "crop" | "inpaint"
+                )
+              }
+              className="rounded border border-border bg-surface px-2 py-1.5"
+            >
+              <option value="blur">Gaussian Blur</option>
+              <option value="solid">Solid Color Box</option>
+              <option value="pixelate">Pixelate Strip</option>
+              <option value="crop">Crop Region</option>
+              <option value="inpaint">AI Inpaint (Experimental)</option>
+            </select>
+            <input
+              type="number"
+              step={0.02}
+              min={0}
+              max={0.95}
+              value={newMaskY}
+              onChange={(e) => setNewMaskY(Number(e.target.value))}
+              title="Top Y (0..1)"
+              className="rounded border border-border bg-surface px-2 py-1.5"
+            />
+            <input
+              type="number"
+              step={0.02}
+              min={0.04}
+              max={0.5}
+              value={newMaskHeight}
+              onChange={(e) => setNewMaskHeight(Number(e.target.value))}
+              title="Height (0..1)"
+              className="rounded border border-border bg-surface px-2 py-1.5"
+            />
+            <Button
+              size="sm"
+              disabled={!inTauri || !activeProjectId || addMaskMutation.isPending}
+              onClick={() => addMaskMutation.mutate()}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Mask Region
+            </Button>
+            <div className="flex gap-1.5">
+              <input
+                type="number"
+                value={maskTimeMs}
+                onChange={(e) => setMaskTimeMs(Number(e.target.value))}
+                title="Preview timestamp (ms)"
+                className="w-24 rounded border border-border bg-surface px-2 py-1"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!inTauri || !activeProjectId || previewMaskMutation.isPending}
+                onClick={() => previewMaskMutation.mutate()}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Preview
+              </Button>
+            </div>
+          </div>
+
+          {(masksQuery.data ?? []).length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {(masksQuery.data ?? []).map((m) => (
+                <div key={m.id} className="flex items-center gap-2 rounded border border-border bg-surface px-2.5 py-1">
+                  <span>
+                    {m.mode === "inpaint" ? "inpaint (experimental)" : m.mode} · y={m.y.toFixed(2)} h={m.height.toFixed(2)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      deleteSubtitleMask(m.id).then(() =>
+                        queryClient.invalidateQueries({ queryKey: ["subtitles", "masks", activeProjectId] })
+                      )
+                    }
+                    className="text-red-400 hover:underline cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {maskPreviewUrls && (
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <div>
+                <div className="mb-1 text-[11px] text-muted-foreground">Before Mask</div>
+                <img src={maskPreviewUrls.before_url} alt="Original frame" className="w-full rounded border border-border" />
+              </div>
+              <div>
+                <div className="mb-1 text-[11px] text-muted-foreground">
+                  After Mask {maskPreviewUrls.experimental_inpaint_used ? "(Experimental OpenCV Telea)" : ""}
+                </div>
+                <img src={maskPreviewUrls.after_url} alt="Masked frame" className="w-full rounded border border-border" />
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Cue List Editor */}
       <Card>
