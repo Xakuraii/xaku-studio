@@ -38,3 +38,12 @@ pub async fn cancel_auto_dub_pipeline(
 ) -> Result<AutoDubRunStatus, String> {
     service.cancel_run(&project_id, run_id).await
 }
+
+#[tauri::command]
+pub async fn rerun_pipeline_stage(
+    service: State<'_, Arc<PipelineService>>,
+    project_id: String,
+    stage: String,
+) -> Result<AutoDubRunStatus, String> {
+    service.rerun_stage(&project_id, &stage).await
+}

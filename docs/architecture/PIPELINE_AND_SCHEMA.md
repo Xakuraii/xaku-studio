@@ -47,7 +47,8 @@
 | `subtitle_styles` | Styling presets (`default-khmer` with `Noto Sans Khmer` seeded by default). |
 | `subtitles` | Editable subtitle cue timeline linked optionally to dialogue segments and styles. |
 | `glossary_entries` | Global and project-specific proper-noun/honorific translation rules. |
-| `tasks` & `task_dependencies` | Persistent DAG scheduler queue, retry counts, progress, and structured errors. |
+| `tasks` & `task_dependencies` | Persistent DAG scheduler queue, priority, timeouts, downstream invalidation, retry counts, and structured errors. |
 | `downloads` | Range-resumable SHA-256 verified model/asset downloads. |
 | `exports` | Rendered export records, `config_json`, `qa_report_json`, file size, and duration. |
 | `provider_configs` | Enabled/configured AI provider state (zero API secrets stored here). |
+| **Migrations `0002`–`0003`** | Backward-compatible tables for `episodes`, `project_snapshots`, `voice_profiles`, `pronunciation_entries`, `characters`, `character_relationships`, `translation_memory`, `translation_history`, `scenes`, `visual_characters`, `subtitle_masks`, `audio_tracks`, `audio_clips`, `batch_jobs`, and `batch_job_items`. |

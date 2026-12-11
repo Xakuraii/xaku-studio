@@ -10,6 +10,7 @@ use tracing::warn;
 #[derive(Clone)]
 pub struct MediaPreviewServer {
     port: u16,
+    session_token: String,
     assets: Arc<RwLock<HashMap<String, PathBuf>>>,
 }
 
@@ -23,16 +24,19 @@ impl MediaPreviewServer {
             .map_err(|e| format!("Failed to inspect media server address: {e}"))?
             .port();
 
+        let session_token = uuid::Uuid::new_v4().to_string();
         let assets = Arc::new(RwLock::new(HashMap::new()));
         let assets_clone = Arc::clone(&assets);
+        let token_clone = session_token.clone();
 
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
                         let map = Arc::clone(&assets_clone);
+                        let tok = token_clone.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = handle_connection(stream, map).await {
+                            if let Err(err) = handle_connection(stream, map, tok).await {
                                 warn!("Media preview request error: {err}");
                             }
                         });
@@ -45,7 +49,11 @@ impl MediaPreviewServer {
             }
         });
 
-        Ok(Self { port, assets })
+        Ok(Self {
+            port,
+            session_token,
+            assets,
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -57,8 +65,23 @@ impl MediaPreviewServer {
         guard.insert(asset_id.into(), path);
     }
 
+    pub async fn unregister_asset(&self, asset_id: &str) {
+        let mut guard = self.assets.write().await;
+        guard.remove(asset_id);
+    }
+
+    pub async fn unregister_assets(&self, asset_ids: &[String]) {
+        let mut guard = self.assets.write().await;
+        for id in asset_ids {
+            guard.remove(id);
+        }
+    }
+
     pub fn url_for(&self, asset_id: &str) -> String {
-        format!("http://127.0.0.1:{}/media/{}", self.port, asset_id)
+        format!(
+            "http://127.0.0.1:{}/media/{}?t={}",
+            self.port, asset_id, self.session_token
+        )
     }
 }
 
@@ -107,9 +130,27 @@ fn parse_range_header(header: &str, total_len: u64) -> Option<(u64, u64)> {
     }
 }
 
+fn extract_query_token(query: &str) -> Option<&str> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == "t" { Some(v) } else { None }
+    })
+}
+
+fn allowed_cors_origin(origin: Option<&str>) -> &'static str {
+    match origin {
+        Some("http://localhost:1420") => "http://localhost:1420",
+        Some("http://127.0.0.1:1420") => "http://127.0.0.1:1420",
+        Some("https://tauri.localhost") => "https://tauri.localhost",
+        Some("http://tauri.localhost") => "http://tauri.localhost",
+        _ => "tauri://localhost",
+    }
+}
+
 async fn handle_connection(
     stream: TcpStream,
     assets: Arc<RwLock<HashMap<String, PathBuf>>>,
+    session_token: String,
 ) -> Result<(), String> {
     let (reader, mut writer) = stream.into_split();
     let mut buf_reader = BufReader::new(reader);
@@ -119,7 +160,7 @@ async fn handle_connection(
         .read_line(&mut request_line)
         .await
         .map_err(|e| format!("Read request line failed: {e}"))?;
-    if bytes_read == 0 {
+    if bytes_read == 0 || bytes_read > 4096 {
         return Ok(());
     }
 
@@ -128,18 +169,30 @@ async fn handle_connection(
     let target = parts.next().unwrap_or("");
 
     let mut range_header: Option<String> = None;
+    let mut origin_header: Option<String> = None;
+    let mut total_header_bytes = bytes_read;
     loop {
         let mut line = String::new();
         let n = buf_reader
             .read_line(&mut line)
             .await
             .map_err(|e| format!("Read header failed: {e}"))?;
+        total_header_bytes += n;
+        if total_header_bytes > 16 * 1024 {
+            writer
+                .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((name, val)) = line.split_once(':') {
             if name.trim().eq_ignore_ascii_case("range") {
                 range_header = Some(val.trim().to_string());
+            } else if name.trim().eq_ignore_ascii_case("origin") {
+                origin_header = Some(val.trim().to_string());
             }
         }
     }
@@ -152,14 +205,17 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let Some(asset_id) = target.strip_prefix("/media/") else {
+    let Some(raw_asset) = target.strip_prefix("/media/") else {
         writer
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await
             .map_err(|e| e.to_string())?;
         return Ok(());
     };
-    let asset_id = asset_id.split('?').next().unwrap_or(asset_id);
+    let (asset_id, query) = match raw_asset.split_once('?') {
+        Some((id, q)) => (id, q),
+        None => (raw_asset, ""),
+    };
 
     let path = {
         let guard = assets.read().await;
@@ -173,6 +229,14 @@ async fn handle_connection(
             .map_err(|e| e.to_string())?;
         return Ok(());
     };
+
+    if extract_query_token(query) != Some(session_token.as_str()) {
+        writer
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
 
     let mut file = match tokio::fs::File::open(&file_path).await {
         Ok(f) => f,
@@ -218,9 +282,10 @@ async fn handle_connection(
         )
     };
 
+    let cors_origin = allowed_cors_origin(origin_header.as_deref());
     let content_len = if total_len == 0 { 0 } else { end - start + 1 };
     let headers = format!(
-        "{status_line}\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\n{extra_headers}Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        "{status_line}\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\n{extra_headers}Access-Control-Allow-Origin: {cors_origin}\r\nVary: Origin\r\nConnection: close\r\n\r\n"
     );
     writer
         .write_all(headers.as_bytes())

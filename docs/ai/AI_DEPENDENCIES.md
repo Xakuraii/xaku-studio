@@ -13,7 +13,12 @@ XakuStudio pins Python `3.12.10` (`requires-python = ">=3.12,<3.13"`) managed vi
 | `pyannote.audio` | `>=4.0,<5` | Speaker diarization pipeline |
 | `numpy` | `>=2.1` | Waveform & autocorrelation pitch estimation |
 | `google-genai` | `>=3.6.0,<4` | Gemini context-aware translation (`gemini-4-hydrogen` / compatible models) |
-| `edge-tts` | `>=7.0,<8` | Khmer & multilingual neural voice synthesis (`km-KH-PisethNeural`, `km-KH-SreymomNeural`) |
+| `transformers` / `huggingface-hub` | `>=4.46,<5` / `>=0.26` | Local NLLB-200 NMT, VoxPocket v6.3 asset resolution, and PyTorch model loading |
+| `edge-tts` | `>=7.0,<8` | Fallback Khmer, Chinese (`zh-CN-*`), and English neural TTS |
+| `khmer-nltk` | `>=1.6` | Khmer word segmentation & long-text splitting |
+| `rapidocr-onnxruntime` / `onnxruntime` | `>=1.4` / `>=1.19` | Local burned-in subtitle OCR & optional lip-sync runtime checks |
+| `opencv-python` | `==5.1.0.95` | Scene cut detection, face-crop clustering, frame masking, & experimental Telea inpainting |
+| `soundfile` / `soxr` / `scipy` | `>=0.12` / `>=0.5` / `>=1.14` | Audio WAV I/O, resampling, voice conversion, & spectral analysis |
 | `pydantic` | `>=2.10,<3` | Structured response schemas & validation |
 
 ## 2. Why CUDA 12.8 (`pytorch-cu128`)

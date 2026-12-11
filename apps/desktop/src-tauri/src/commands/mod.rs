@@ -1,8 +1,14 @@
+pub mod batch;
+pub mod characters;
 pub mod export;
 pub mod localization;
+pub mod models;
 pub mod pipeline;
 pub mod projects;
 pub mod scheduler;
+pub mod settings;
 pub mod studio;
 pub mod transcription;
+pub mod vision;
+pub mod voices;
 pub mod worker;

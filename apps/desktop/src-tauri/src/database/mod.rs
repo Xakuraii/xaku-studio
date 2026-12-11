@@ -1,3 +1,6 @@
+pub mod extended;
+pub use extended::*;
+
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
@@ -6,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{FromRow, SqlitePool};
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct ProjectRecord {
     pub id: String,
     pub name: String,
@@ -20,10 +23,13 @@ pub struct ProjectRecord {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct MediaAssetRecord {
     pub id: String,
     pub project_id: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub episode_id: Option<String>,
     pub role: String,
     pub file_path: String,
     pub sha256: Option<String>,
@@ -38,10 +44,13 @@ pub struct MediaAssetRecord {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct TaskRecord {
     pub id: String,
     pub project_id: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub episode_id: Option<String>,
     pub pipeline_run_id: Option<String>,
     pub task_type: String,
     pub resource_class: String,
@@ -54,6 +63,18 @@ pub struct TaskRecord {
     pub error_message: Option<String>,
     pub retry_count: i64,
     pub max_retries: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub priority: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub timeout_seconds: Option<i64>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub cache_key: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub invalidated: i64,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
     pub created_at: String,
@@ -65,7 +86,7 @@ pub struct TaskDependencyRecord {
     pub depends_on_task_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct DownloadRecord {
     pub id: String,
     pub resource_type: String,
@@ -80,7 +101,7 @@ pub struct DownloadRecord {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct SpeakerRecord {
     pub id: String,
     pub project_id: String,
@@ -93,14 +114,26 @@ pub struct SpeakerRecord {
     pub voice_id: Option<String>,
     pub voice_settings_json: String,
     pub is_user_overridden: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub character_id: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub embedding_json: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub speaking_rate_cps: Option<f64>,
     pub created_at: String,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct DialogueSegmentRecord {
     pub id: String,
     pub project_id: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub episode_id: Option<String>,
     pub segment_index: i64,
     pub speaker_id: Option<String>,
     pub start_ms: i64,
@@ -110,6 +143,21 @@ pub struct DialogueSegmentRecord {
     pub words_json: String,
     pub emotion_est: String,
     pub emotion_confidence: f64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub emotion_override: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub style_instruction: Option<String>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub is_overlapping: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub character_id: Option<String>,
     pub translated_text: String,
     pub translated_text_auto: String,
     pub translation_status: String,
@@ -117,13 +165,19 @@ pub struct DialogueSegmentRecord {
     pub tts_voice_id: Option<String>,
     pub tts_audio_path: Option<String>,
     pub tts_duration_ms: Option<i64>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub tts_settings_json: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub qa_flags_json: String,
     pub sync_mode: String,
     pub speed_ratio: f64,
     pub gain_db: f64,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct GlossaryEntryRecord {
     pub id: String,
     pub project_id: Option<String>,
@@ -132,7 +186,7 @@ pub struct GlossaryEntryRecord {
     pub notes: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct SubtitleStyleRecord {
     pub id: String,
     pub project_id: Option<String>,
@@ -146,15 +200,49 @@ pub struct SubtitleStyleRecord {
     pub shadow_color: String,
     pub shadow_depth: f64,
     pub bg_opacity: f64,
+    #[sqlx(default)]
+    #[serde(default = "default_bg_color")]
+    pub bg_color: String,
     pub alignment: i64,
     pub margin_v: i64,
+    #[sqlx(default)]
+    #[serde(default = "default_margin_lr")]
+    pub margin_l: i64,
+    #[sqlx(default)]
+    #[serde(default = "default_margin_lr")]
+    pub margin_r: i64,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub line_spacing: f64,
+    #[sqlx(default)]
+    #[serde(default = "default_max_chars_per_line")]
+    pub max_chars_per_line: i64,
+    #[sqlx(default)]
+    #[serde(default = "default_safe_area_pct")]
+    pub safe_area_pct: f64,
     pub is_default: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+fn default_bg_color() -> String {
+    "#000000".to_string()
+}
+fn default_margin_lr() -> i64 {
+    24
+}
+fn default_max_chars_per_line() -> i64 {
+    42
+}
+fn default_safe_area_pct() -> f64 {
+    5.0
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct SubtitleRecord {
     pub id: String,
     pub project_id: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub episode_id: Option<String>,
     pub segment_id: Option<String>,
     pub start_ms: i64,
     pub end_ms: i64,
@@ -163,10 +251,13 @@ pub struct SubtitleRecord {
     pub position_override_json: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, FromRow)]
 pub struct ExportRecord {
     pub id: String,
     pub project_id: String,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub episode_id: Option<String>,
     pub output_path: String,
     pub format: String,
     pub config_json: String,
@@ -273,6 +364,8 @@ impl AppDatabase {
                 source_lang = excluded.source_lang,
                 target_lang = excluded.target_lang,
                 preset = excluded.preset,
+                settings_json = excluded.settings_json,
+                status = excluded.status,
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
             "#,
         )
@@ -422,15 +515,17 @@ impl AppDatabase {
             sqlx::query(
                 r#"
                 INSERT INTO tasks (
-                    id, project_id, pipeline_run_id, task_type, resource_class,
+                    id, project_id, episode_id, pipeline_run_id, task_type, resource_class,
                     status, progress, stage_message, input_json, output_json,
                     error_code, error_message, retry_count, max_retries,
+                    priority, timeout_seconds, cache_key, invalidated,
                     started_at, completed_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
                 "#,
             )
             .bind(&t.id)
             .bind(&t.project_id)
+            .bind(&t.episode_id)
             .bind(&t.pipeline_run_id)
             .bind(&t.task_type)
             .bind(&t.resource_class)
@@ -443,6 +538,10 @@ impl AppDatabase {
             .bind(&t.error_message)
             .bind(t.retry_count)
             .bind(t.max_retries)
+            .bind(t.priority)
+            .bind(t.timeout_seconds)
+            .bind(&t.cache_key)
+            .bind(t.invalidated)
             .bind(&t.started_at)
             .bind(&t.completed_at)
             .execute(&mut *tx)
@@ -487,7 +586,7 @@ impl AppDatabase {
 
     pub async fn list_queued_tasks(&self) -> Result<Vec<TaskRecord>, String> {
         sqlx::query_as::<_, TaskRecord>(
-            "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at ASC",
+            "SELECT * FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC",
         )
         .fetch_all(&self.pool)
         .await
@@ -819,24 +918,29 @@ impl AppDatabase {
             sqlx::query(
                 r#"
                 INSERT INTO dialogue_segments (
-                    id, project_id, segment_index, speaker_id, start_ms, end_ms,
+                    id, project_id, episode_id, segment_index, speaker_id, start_ms, end_ms,
                     source_text, source_text_original, words_json,
-                    emotion_est, emotion_confidence,
+                    emotion_est, emotion_confidence, emotion_override, style_instruction,
+                    confidence, is_overlapping, character_id,
                     translated_text, translated_text_auto, translation_status,
                     tts_provider_id, tts_voice_id, tts_audio_path, tts_duration_ms,
+                    tts_settings_json, qa_flags_json,
                     sync_mode, speed_ratio, gain_db
                 ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6,
-                    ?7, ?8, ?9,
-                    ?10, ?11,
-                    ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18,
-                    ?19, ?20, ?21
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                    ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14,
+                    ?15, ?16, ?17,
+                    ?18, ?19, ?20,
+                    ?21, ?22, ?23, ?24,
+                    ?25, ?26,
+                    ?27, ?28, ?29
                 )
                 "#,
             )
             .bind(&seg.id)
             .bind(&seg.project_id)
+            .bind(&seg.episode_id)
             .bind(seg.segment_index)
             .bind(&seg.speaker_id)
             .bind(seg.start_ms)
@@ -846,6 +950,11 @@ impl AppDatabase {
             .bind(&seg.words_json)
             .bind(&seg.emotion_est)
             .bind(seg.emotion_confidence)
+            .bind(&seg.emotion_override)
+            .bind(&seg.style_instruction)
+            .bind(seg.confidence)
+            .bind(seg.is_overlapping)
+            .bind(&seg.character_id)
             .bind(&seg.translated_text)
             .bind(&seg.translated_text_auto)
             .bind(&seg.translation_status)
@@ -853,6 +962,8 @@ impl AppDatabase {
             .bind(&seg.tts_voice_id)
             .bind(&seg.tts_audio_path)
             .bind(seg.tts_duration_ms)
+            .bind(if seg.tts_settings_json.is_empty() { "{}" } else { &seg.tts_settings_json })
+            .bind(if seg.qa_flags_json.is_empty() { "[]" } else { &seg.qa_flags_json })
             .bind(&seg.sync_mode)
             .bind(seg.speed_ratio)
             .bind(seg.gain_db)
@@ -920,8 +1031,9 @@ impl AppDatabase {
                 INSERT INTO speakers (
                     id, project_id, diarization_label, display_name,
                     voice_gender_est, gender_confidence, pitch_hz_avg,
-                    voice_provider_id, voice_id, voice_settings_json, is_user_overridden
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                    voice_provider_id, voice_id, voice_settings_json, is_user_overridden,
+                    character_id, embedding_json, speaking_rate_cps
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                 "#,
             )
             .bind(&sp.id)
@@ -935,6 +1047,9 @@ impl AppDatabase {
             .bind(&sp.voice_id)
             .bind(&sp.voice_settings_json)
             .bind(sp.is_user_overridden)
+            .bind(&sp.character_id)
+            .bind(&sp.embedding_json)
+            .bind(sp.speaking_rate_cps)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to insert speaker: {e}"))?;
@@ -1663,8 +1778,9 @@ impl AppDatabase {
             INSERT INTO subtitle_styles (
                 id, project_id, name, font_family, font_size, font_weight,
                 text_color, outline_color, outline_width, shadow_color, shadow_depth,
-                bg_opacity, alignment, margin_v, is_default
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                bg_opacity, bg_color, alignment, margin_v, margin_l, margin_r,
+                line_spacing, max_chars_per_line, safe_area_pct, is_default
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
             ON CONFLICT(id) DO UPDATE SET
                 project_id = excluded.project_id,
                 name = excluded.name,
@@ -1677,8 +1793,14 @@ impl AppDatabase {
                 shadow_color = excluded.shadow_color,
                 shadow_depth = excluded.shadow_depth,
                 bg_opacity = excluded.bg_opacity,
+                bg_color = excluded.bg_color,
                 alignment = excluded.alignment,
                 margin_v = excluded.margin_v,
+                margin_l = excluded.margin_l,
+                margin_r = excluded.margin_r,
+                line_spacing = excluded.line_spacing,
+                max_chars_per_line = excluded.max_chars_per_line,
+                safe_area_pct = excluded.safe_area_pct,
                 is_default = excluded.is_default
             "#,
         )
@@ -1694,8 +1816,14 @@ impl AppDatabase {
         .bind(&style.shadow_color)
         .bind(style.shadow_depth)
         .bind(style.bg_opacity)
+        .bind(if style.bg_color.is_empty() { "#000000" } else { &style.bg_color })
         .bind(style.alignment)
         .bind(style.margin_v)
+        .bind(if style.margin_l <= 0 { 24 } else { style.margin_l })
+        .bind(if style.margin_r <= 0 { 24 } else { style.margin_r })
+        .bind(style.line_spacing)
+        .bind(if style.max_chars_per_line <= 0 { 42 } else { style.max_chars_per_line })
+        .bind(if style.safe_area_pct <= 0.0 { 5.0 } else { style.safe_area_pct })
         .bind(style.is_default)
         .execute(&self.pool)
         .await

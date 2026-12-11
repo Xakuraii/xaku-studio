@@ -206,6 +206,8 @@ pub struct WorkerManager {
     process: Mutex<Option<ProcessHandle>>,
     pending: Arc<Mutex<PendingMap>>,
     status: Arc<RwLock<WorkerStatus>>,
+    intentional_stop: Arc<std::sync::atomic::AtomicBool>,
+    supervisor_started: std::sync::atomic::AtomicBool,
 }
 
 impl WorkerManager {
@@ -226,6 +228,8 @@ impl WorkerManager {
                 capabilities: None,
                 last_error: None,
             })),
+            intentional_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            supervisor_started: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -245,6 +249,8 @@ impl WorkerManager {
 
     pub async fn start(self: &Arc<Self>) -> Result<WorkerStatus, String> {
         self.stop().await;
+        self.intentional_stop
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.update_status(|s| {
             s.state = WorkerConnectionState::Starting;
             s.last_error = None;
@@ -377,6 +383,8 @@ impl WorkerManager {
     }
 
     pub async fn stop(&self) {
+        self.intentional_stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let maybe_handle = {
             let mut guard = self.process.lock().await;
             guard.take()
@@ -453,6 +461,70 @@ impl WorkerManager {
                 s.last_error = None;
             })
             .await)
+    }
+
+    pub async fn unload_models(&self, model_id: Option<&str>) -> Result<Value, String> {
+        let params = match model_id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => json!({ "model_id": id }),
+            None => json!({}),
+        };
+        let res = self.call("model.unload", params).await?;
+        let loaded_models = res
+            .get("loaded_models")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.update_status(|s| {
+            s.loaded_models = loaded_models;
+        })
+        .await;
+        Ok(res)
+    }
+
+    /// Start background heartbeat & crash-recovery loop once per WorkerManager instance.
+    pub fn start_health_supervisor(self: &Arc<Self>) {
+        if self
+            .supervisor_started
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut backoff_secs = 2u64;
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                if mgr
+                    .intentional_stop
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    continue;
+                }
+                let st = mgr.status().await;
+                if matches!(st.state, WorkerConnectionState::Ready) {
+                    if mgr.health().await.is_ok() {
+                        backoff_secs = 2;
+                        continue;
+                    }
+                }
+                if matches!(st.state, WorkerConnectionState::Stopped | WorkerConnectionState::Error) {
+                    warn!("Python worker stopped unexpectedly; attempting restart in {backoff_secs}s");
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    if !mgr.intentional_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        if mgr.start().await.is_ok() {
+                            backoff_secs = 2;
+                        } else {
+                            backoff_secs = (backoff_secs * 2).min(60);
+                        }
+                    }
+                }
+            }
+        });
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {

@@ -150,7 +150,9 @@ export function HomeDashboard({ worker }: { worker: ReturnType<typeof useWorker>
             <div className="text-sm font-semibold">Review workspace</div>
             <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("manual-studio")}>Open audio timeline <ArrowRight className="size-4" /></button>
             <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("subtitles")}>Edit subtitles <ArrowRight className="size-4" /></button>
-            <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("export")}>Review exports <ArrowRight className="size-4" /></button>
+            <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("batch")}>Batch episodes queue <ArrowRight className="size-4" /></button>
+            <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("models")}>AI models &amp; VoxPocket v6.3 <ArrowRight className="size-4" /></button>
+            <button className="flex items-center justify-between text-left text-sm hover:text-primary" onClick={() => setActiveSection("export")}>Review exports &amp; QA <ArrowRight className="size-4" /></button>
           </div>
         </div>
       </section>

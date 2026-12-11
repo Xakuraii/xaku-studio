@@ -384,6 +384,7 @@ async fn e2e_v1_chinese_drama_to_khmer_dubbed_mp4() {
                 mask_bottom_subtitle_bar: true,
                 mask_height_pct: 0.14,
                 output_filename: Some("v1_drama_khmer_e2e".into()),
+                ..Default::default()
             },
         )
         .await

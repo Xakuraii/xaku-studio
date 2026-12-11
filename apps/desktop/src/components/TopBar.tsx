@@ -1,10 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FolderKanban, Menu, Sparkles } from "lucide-react";
+import { Cpu, FolderKanban, HelpCircle, Menu, Redo2, Sparkles, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { WorkerStatus } from "@xakustudio/shared";
-import { isTauriRuntime, listProjects } from "@/lib/tauri";
+import { isTauriRuntime, listProjects, unloadWorkerModels } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
+import { useHistoryStore } from "@/stores/historyStore";
 
 interface TopBarProps {
   status?: WorkerStatus;
@@ -17,6 +18,13 @@ export function TopBar({ status, onOpenMobileNav }: TopBarProps) {
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
+  const past = useHistoryStore((s) => s.past);
+  const future = useHistoryStore((s) => s.future);
+  const undo = useHistoryStore((s) => s.undo);
+  const redo = useHistoryStore((s) => s.redo);
+  const [unloading, setUnloading] = useState(false);
 
   const projectsQuery = useQuery({
     queryKey: ["projects", "list"],
@@ -95,10 +103,64 @@ export function TopBar({ status, onOpenMobileNav }: TopBarProps) {
         </div>
       </div>
 
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2">
+        <div className="hidden items-center gap-1 sm:flex">
+          <Button
+            size="sm"
+            variant="ghost"
+            title="Undo (Ctrl+Z)"
+            disabled={past.length === 0}
+            onClick={() => void undo()}
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            title="Redo (Ctrl+Shift+Z)"
+            disabled={future.length === 0}
+            onClick={() => void redo()}
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+
+        {inTauri && status?.state === "ready" && (status.loaded_models?.length ?? 0) > 0 && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={unloading}
+            title="Unload loaded AI models from VRAM/RAM"
+            onClick={async () => {
+              setUnloading(true);
+              try {
+                await unloadWorkerModels();
+                pushToast({ tone: "success", title: "VRAM / AI Models unloaded" });
+              } catch (e) {
+                pushToast({ tone: "error", title: "Unload failed", message: String(e) });
+              } finally {
+                setUnloading(false);
+              }
+            }}
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Free VRAM ({status.loaded_models.length})</span>
+          </Button>
+        )}
+
+        <Button
+          size="sm"
+          variant="ghost"
+          title="Keyboard Shortcuts (?)"
+          aria-label="Keyboard Shortcuts"
+          onClick={() => setShortcutsOpen(true)}
+        >
+          <HelpCircle className="h-3.5 w-3.5" />
+        </Button>
+
         <div className="hidden items-center gap-2 rounded-full border border-border bg-surface-elevated px-3 py-1 text-xs text-muted-foreground md:inline-flex">
           <span className={`h-2 w-2 rounded-full ${dotClass}`} />
-          <span className="max-w-[240px] truncate font-medium text-foreground/90">
+          <span className="max-w-[220px] truncate font-medium text-foreground/90">
             {runtimeLabel}
           </span>
         </div>

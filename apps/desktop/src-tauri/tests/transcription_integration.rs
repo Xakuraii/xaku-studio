@@ -57,6 +57,7 @@ async fn transcription_native_persistence_speakers_edit_merge_split_and_no_secre
             sample_rate: Some(16_000),
             metadata_json: "{}".into(),
             created_at: String::new(),
+            ..Default::default()
         }],
     )
     .await

@@ -92,6 +92,7 @@ async fn studio_audio_sync_ducking_mix_and_khmer_subtitle_exports() {
         sample_rate: Some(48_000),
         metadata_json: "{}".into(),
         created_at: "unix:0".into(),
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -122,6 +123,7 @@ async fn studio_audio_sync_ducking_mix_and_khmer_subtitle_exports() {
             speed_ratio: 1.0,
             gain_db: 0.0,
             updated_at: String::new(),
+            ..Default::default()
         }],
     )
     .await

@@ -88,3 +88,4 @@ jobs:
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --test transcription_integration
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --test localization_integration
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --test upgrade_integration

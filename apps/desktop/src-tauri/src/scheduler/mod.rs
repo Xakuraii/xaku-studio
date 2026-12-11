@@ -56,6 +56,31 @@ pub struct NewTaskSpec {
     pub max_retries: i64,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewTaskSpecEx {
+    pub base: NewTaskSpec,
+    #[serde(default)]
+    pub episode_id: Option<String>,
+    #[serde(default)]
+    pub priority: i64,
+    #[serde(default)]
+    pub timeout_seconds: Option<i64>,
+    #[serde(default)]
+    pub cache_key: Option<String>,
+}
+
+impl From<NewTaskSpec> for NewTaskSpecEx {
+    fn from(base: NewTaskSpec) -> Self {
+        Self {
+            base,
+            episode_id: None,
+            priority: 0,
+            timeout_seconds: None,
+            cache_key: None,
+        }
+    }
+}
+
 fn default_max_retries() -> i64 {
     2
 }
@@ -82,7 +107,9 @@ pub struct TaskScheduler {
 }
 
 impl TaskScheduler {
-    pub async fn start(
+    /// Construct the scheduler and recover interrupted tasks without starting dispatch yet.
+    /// Call `start_dispatching()` once all native task handlers are registered.
+    pub async fn new(
         db: AppDatabase,
         worker: Arc<WorkerManager>,
         gpu_heavy_slots: usize,
@@ -98,7 +125,7 @@ impl TaskScheduler {
             );
         }
 
-        let scheduler = Arc::new(Self {
+        Ok(Arc::new(Self {
             db,
             worker,
             gpu_heavy_sem: Arc::new(Semaphore::new(gpu_heavy_slots.max(1))),
@@ -109,10 +136,32 @@ impl TaskScheduler {
             native_handlers: Arc::new(RwLock::new(HashMap::new())),
             notify: Arc::new(Notify::new()),
             on_task_update,
-        });
+        }))
+    }
 
-        scheduler.spawn_loop();
-        scheduler.notify.notify_one();
+    pub fn start_dispatching(self: &Arc<Self>) {
+        self.spawn_loop();
+        self.notify.notify_one();
+    }
+
+    pub async fn start(
+        db: AppDatabase,
+        worker: Arc<WorkerManager>,
+        gpu_heavy_slots: usize,
+        cpu_light_slots: usize,
+        network_io_slots: usize,
+        on_task_update: TaskEventCallback,
+    ) -> Result<Arc<Self>, String> {
+        let scheduler = Self::new(
+            db,
+            worker,
+            gpu_heavy_slots,
+            cpu_light_slots,
+            network_io_slots,
+            on_task_update,
+        )
+        .await?;
+        scheduler.start_dispatching();
         Ok(scheduler)
     }
 
@@ -149,14 +198,31 @@ impl TaskScheduler {
         pipeline_run_id: Option<String>,
         nodes: Vec<NewTaskSpec>,
     ) -> Result<Vec<TaskRecord>, String> {
+        self.enqueue_dag_ex(
+            project_id,
+            pipeline_run_id,
+            nodes.into_iter().map(Into::into).collect(),
+        )
+        .await
+    }
+
+    pub async fn enqueue_dag_ex(
+        &self,
+        project_id: Option<String>,
+        pipeline_run_id: Option<String>,
+        nodes: Vec<NewTaskSpecEx>,
+    ) -> Result<Vec<TaskRecord>, String> {
+        validate_no_dag_cycle(&nodes)?;
         let run_id = pipeline_run_id.or_else(|| Some(Uuid::new_v4().to_string()));
         let mut records = Vec::with_capacity(nodes.len());
         let mut deps = Vec::new();
 
-        for node in nodes {
+        for node_ex in nodes {
+            let node = node_ex.base;
             records.push(TaskRecord {
                 id: node.id.clone(),
                 project_id: project_id.clone(),
+                episode_id: node_ex.episode_id,
                 pipeline_run_id: run_id.clone(),
                 task_type: node.task_type,
                 resource_class: node.resource_class.as_str().to_string(),
@@ -169,6 +235,10 @@ impl TaskScheduler {
                 error_message: None,
                 retry_count: 0,
                 max_retries: node.max_retries,
+                priority: node_ex.priority,
+                timeout_seconds: node_ex.timeout_seconds,
+                cache_key: node_ex.cache_key,
+                invalidated: 0,
                 started_at: None,
                 completed_at: None,
                 created_at: String::new(),
@@ -187,6 +257,17 @@ impl TaskScheduler {
         }
         self.notify.notify_one();
         Ok(records)
+    }
+
+    pub async fn invalidate_downstream(&self, root_task_id: &str) -> Result<Vec<String>, String> {
+        let affected = self.db.invalidate_downstream_tasks(root_task_id).await?;
+        for tid in &affected {
+            if let Ok(Some(t)) = self.db.get_task(tid).await {
+                (self.on_task_update)(&t);
+            }
+        }
+        self.notify.notify_one();
+        Ok(affected)
     }
 
     pub async fn cancel_task(&self, task_id: &str) -> Result<bool, String> {
@@ -363,12 +444,27 @@ impl TaskScheduler {
         let input: Value = serde_json::from_str(&task.input_json).unwrap_or_else(|_| json!({}));
         let mode = input.get("mode").and_then(Value::as_str).unwrap_or("worker");
         let native_handler = self.native_handlers.read().await.get(&task.task_type).cloned();
+        let timeout_dur = task
+            .timeout_seconds
+            .filter(|s| *s > 0)
+            .map(|s| Duration::from_secs(s as u64));
 
+        let mut retryable_err = false;
         let outcome: Result<Value, (String, String)> = if let Some(handler) = native_handler {
             let fut = handler(task.clone());
             tokio::pin!(fut);
+            let timeout_fut = async {
+                match timeout_dur {
+                    Some(d) => tokio::time::sleep(d).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             tokio::select! {
                 res = &mut fut => res,
+                _ = timeout_fut => {
+                    retryable_err = true;
+                    Err(("Timeout".to_string(), "Task timed out".to_string()))
+                }
                 _ = token.cancelled() => {
                     if matches!(task.task_type.as_str(), "pipeline.translate" | "pipeline.synthesize_tts") {
                         let response = self.worker.call("task.cancel", json!({ "task_id": task.id })).await;
@@ -435,7 +531,7 @@ impl TaskScheduler {
                     "task_type": task_type,
                     "payload": payload,
                 }),
-                None,
+                timeout_dur,
             );
             tokio::pin!(worker_fut);
 
@@ -450,6 +546,13 @@ impl TaskScheduler {
                             .and_then(Value::as_str)
                             .unwrap_or("WorkerError")
                             .to_string();
+                        retryable_err = err
+                            .data
+                            .as_ref()
+                            .and_then(|d| d.get("retryable"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            || matches!(code.as_str(), "OutOfMemory" | "NetworkError" | "Timeout");
                         Err((code, err.message))
                     }
                 },
@@ -463,7 +566,6 @@ impl TaskScheduler {
             }
         };
 
-        drop(permit);
         self.active_tokens.lock().await.remove(&task.id);
 
         match outcome {
@@ -483,12 +585,20 @@ impl TaskScheduler {
                     .await;
             }
             Err((code, msg)) if code == "Cancelled" => {
+                let live_progress = self
+                    .db
+                    .get_task(&task.id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|t| t.progress)
+                    .unwrap_or(task.progress);
                 let _ = self
                     .db
                     .update_task_status(
                         &task.id,
                         "cancelled",
-                        task.progress,
+                        live_progress,
                         "Cancelled",
                         None,
                         Some(&code),
@@ -497,24 +607,46 @@ impl TaskScheduler {
                     .await;
             }
             Err((code, msg)) => {
-                let _ = self
-                    .db
-                    .update_task_status(
-                        &task.id,
-                        "failed",
-                        task.progress,
-                        "Failed",
-                        None,
-                        Some(&code),
-                        Some(&msg),
-                    )
-                    .await;
+                let can_auto_retry = retryable_err && task.retry_count < task.max_retries;
+                if can_auto_retry {
+                    drop(permit);
+                    let backoff_ms = 250u64 * (1u64 << (task.retry_count.min(4) as u32));
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    let _ = self.db.reset_task_for_retry(&task.id).await;
+                    if let Some(updated) = self.db.get_task(&task.id).await.ok().flatten() {
+                        (self.on_task_update)(&updated);
+                    }
+                    self.notify.notify_one();
+                    return;
+                } else {
+                    let live_progress = self
+                        .db
+                        .get_task(&task.id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|t| t.progress)
+                        .unwrap_or(task.progress);
+                    let _ = self
+                        .db
+                        .update_task_status(
+                            &task.id,
+                            "failed",
+                            live_progress,
+                            "Failed",
+                            None,
+                            Some(&code),
+                            Some(&msg),
+                        )
+                        .await;
+                }
             }
         }
 
         if let Some(updated) = self.db.get_task(&task.id).await.ok().flatten() {
             (self.on_task_update)(&updated);
         }
+        drop(permit);
         self.notify.notify_one();
     }
 
@@ -537,4 +669,41 @@ impl TaskScheduler {
         }
         self.notify.notify_one();
     }
+}
+
+fn validate_no_dag_cycle(nodes: &[NewTaskSpecEx]) -> Result<(), String> {
+    let mut deps_map: HashMap<&str, Vec<&str>> = HashMap::with_capacity(nodes.len());
+    for n in nodes {
+        deps_map.insert(
+            n.base.id.as_str(),
+            n.base.depends_on.iter().map(String::as_str).collect(),
+        );
+    }
+    // 0 = unvisited, 1 = visiting, 2 = visited
+    let mut state: HashMap<&str, u8> = HashMap::with_capacity(nodes.len());
+    fn dfs<'a>(
+        id: &'a str,
+        deps_map: &HashMap<&'a str, Vec<&'a str>>,
+        state: &mut HashMap<&'a str, u8>,
+    ) -> Result<(), String> {
+        match state.get(id).copied().unwrap_or(0) {
+            1 => return Err(format!("Cycle detected in task DAG involving '{id}'")),
+            2 => return Ok(()),
+            _ => {}
+        }
+        state.insert(id, 1);
+        if let Some(parents) = deps_map.get(id) {
+            for &p in parents {
+                if deps_map.contains_key(p) {
+                    dfs(p, deps_map, state)?;
+                }
+            }
+        }
+        state.insert(id, 2);
+        Ok(())
+    }
+    for n in nodes {
+        dfs(n.base.id.as_str(), &deps_map, &mut state)?;
+    }
+    Ok(())
 }

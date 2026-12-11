@@ -4,9 +4,12 @@ use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
-use crate::core::localization::{LocalizationService, VoicePreset, VoicePreviewResult};
+use crate::core::localization::{
+    EmotionStyleInfo, LocalizationService, TranslationOptions, VoicePreset, VoicePreviewResult,
+};
 use crate::database::{
     AppDatabase, DialogueSegmentRecord, GlossaryEntryRecord, SpeakerRecord, TaskRecord,
+    TranslationHistoryRecord, TranslationMemoryRecord,
 };
 
 #[tauri::command]
@@ -16,13 +19,15 @@ pub async fn start_translation(
     segment_ids: Option<Vec<String>>,
     scene_context: Option<String>,
     model: Option<String>,
+    options: Option<TranslationOptions>,
 ) -> Result<Vec<TaskRecord>, String> {
     service
-        .start_translation(
+        .start_translation_ex(
             &project_id,
             segment_ids,
             scene_context.unwrap_or_default(),
             model,
+            options.unwrap_or_default(),
         )
         .await
 }
@@ -139,4 +144,83 @@ pub async fn get_segment_audio_urls(
     project_id: String,
 ) -> Result<HashMap<String, String>, String> {
     service.get_segment_audio_urls(&project_id).await
+}
+
+#[tauri::command]
+pub async fn analyze_project_emotions(
+    service: State<'_, Arc<LocalizationService>>,
+    project_id: String,
+) -> Result<Vec<TaskRecord>, String> {
+    service.analyze_emotions(&project_id).await
+}
+
+#[tauri::command]
+pub async fn update_segment_emotion(
+    service: State<'_, Arc<LocalizationService>>,
+    segment_id: String,
+    emotion_override: Option<String>,
+    style_instruction: Option<String>,
+) -> Result<DialogueSegmentRecord, String> {
+    service
+        .update_segment_emotion(&segment_id, emotion_override, style_instruction)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_emotion_styles(
+    service: State<'_, Arc<LocalizationService>>,
+) -> Result<Vec<EmotionStyleInfo>, String> {
+    service.list_emotion_styles().await
+}
+
+#[tauri::command]
+pub async fn approve_segment_translation(
+    service: State<'_, Arc<LocalizationService>>,
+    segment_id: String,
+    approved: bool,
+) -> Result<DialogueSegmentRecord, String> {
+    service
+        .approve_segment_translation(&segment_id, approved)
+        .await
+}
+
+#[tauri::command]
+pub async fn lookup_translation_memory(
+    service: State<'_, Arc<LocalizationService>>,
+    source_lang: String,
+    target_lang: String,
+    query: Option<String>,
+) -> Result<Vec<TranslationMemoryRecord>, String> {
+    service
+        .lookup_translation_memory(&source_lang, &target_lang, query)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_translation_history(
+    service: State<'_, Arc<LocalizationService>>,
+    segment_id: String,
+) -> Result<Vec<TranslationHistoryRecord>, String> {
+    service.list_translation_history(&segment_id).await
+}
+
+#[tauri::command]
+pub async fn get_local_nmt_status(
+    service: State<'_, Arc<LocalizationService>>,
+) -> Result<serde_json::Value, String> {
+    service.get_local_nmt_status().await
+}
+
+#[tauri::command]
+pub async fn install_local_nmt(
+    service: State<'_, Arc<LocalizationService>>,
+) -> Result<serde_json::Value, String> {
+    service.install_local_nmt().await
+}
+
+#[tauri::command]
+pub async fn remove_local_nmt(
+    service: State<'_, Arc<LocalizationService>>,
+) -> Result<serde_json::Value, String> {
+    service.remove_local_nmt().await
 }

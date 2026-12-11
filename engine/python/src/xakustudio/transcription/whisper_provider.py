@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import math
 import os
 import sys
 import threading
@@ -14,6 +15,7 @@ import numpy as np
 
 from xakustudio.core.audio import load_wav_mono_float32
 from xakustudio.core.errors import OutOfMemoryError, ProviderUnavailableError, TaskExecutionError
+from xakustudio.core.model_registry import register_loaded_model, unregister_loaded_model
 from xakustudio.core.runtime import configure_windows_dll_paths
 
 if TYPE_CHECKING:
@@ -26,7 +28,10 @@ _MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 def unload_all() -> None:
     """Release cached Whisper models and clear CUDA cache if loaded."""
     with _CACHE_LOCK:
+        keys = list(_MODEL_CACHE.keys())
         _MODEL_CACHE.clear()
+    for model_size, device, _ in keys:
+        unregister_loaded_model(f"faster-whisper:{model_size}:{device}")
     gc.collect()
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():
@@ -76,6 +81,7 @@ def _get_or_load_model(
                 download_root=download_root,
             )
             _MODEL_CACHE[key] = model
+            register_loaded_model(f"faster-whisper:{model_size}:{device}", unload_all)
         return model
 
 
@@ -108,9 +114,16 @@ def handle_transcribe(payload: dict[str, Any], ctx: TaskContext) -> dict[str, An
     requested_compute = payload.get("compute_type")
     beam_size = int(payload.get("beam_size") or 5)
     unload_after = bool(payload.get("unload_after", True))
+    vad_filter = bool(payload.get("vad_filter", True))
+    start_sec_raw = payload.get("start_sec")
+    end_sec_raw = payload.get("end_sec")
+    range_start = max(0.0, float(start_sec_raw)) if start_sec_raw is not None else 0.0
+    range_end = float(end_sec_raw) if end_sec_raw is not None else None
+    diarization_turns = payload.get("diarization_turns") or []
+
     initial_prompt = payload.get("initial_prompt")
     if not initial_prompt and language == "zh":
-        initial_prompt = "以下是普通话的句子。"
+        initial_prompt = "以下是带标点符号的普通话句子。"
 
     models_dir = os.environ.get("XAKU_MODELS_DIR")
     download_root = str(Path(models_dir) / "whisper") if models_dir else None
@@ -128,6 +141,11 @@ def handle_transcribe(payload: dict[str, Any], ctx: TaskContext) -> dict[str, An
         audio_input: Any = audio_path
         if audio_path.lower().endswith(".wav"):
             samples, sr = load_wav_mono_float32(audio_path)
+            if range_start > 0.0 or range_end is not None:
+                s_idx = min(len(samples), round(range_start * sr))
+                e_idx = min(len(samples), round(range_end * sr)) if range_end is not None else len(samples)
+                if e_idx > s_idx:
+                    samples = samples[s_idx:e_idx]
             if sr != 16000 and len(samples) > 0:
                 target_len = max(1, round(len(samples) * 16000 / sr))
                 samples = np.interp(
@@ -137,53 +155,91 @@ def handle_transcribe(payload: dict[str, Any], ctx: TaskContext) -> dict[str, An
                 ).astype(np.float32)
             audio_input = samples
 
+        def _has_diarization_overlap(seg_start: float, seg_end: float) -> bool:
+            if not isinstance(diarization_turns, list) or not diarization_turns:
+                return False
+            speakers_here: set[str] = set()
+            for t in diarization_turns:
+                if not isinstance(t, dict):
+                    continue
+                ts = float(t.get("start", 0.0))
+                te = float(t.get("end", 0.0))
+                if min(seg_end, te) - max(seg_start, ts) >= 0.15:
+                    spk = str(t.get("speaker") or "")
+                    if spk:
+                        speakers_here.add(spk)
+            return len(speakers_here) >= 2
+
         def _run_once(run_device: str, run_compute: str) -> tuple[dict[str, Any], int]:
             model = _get_or_load_model(model_size, run_device, run_compute, download_root)
             segments_gen, info = model.transcribe(
                 audio_input,
                 language=language,
                 beam_size=beam_size,
-                vad_filter=True,
+                vad_filter=vad_filter,
                 word_timestamps=True,
                 initial_prompt=initial_prompt,
             )
             duration = float(getattr(info, "duration", 0.0) or 0.0)
             segments_out: list[dict[str, Any]] = []
+            prev_end = -1.0
 
             for idx, seg in enumerate(segments_gen):
                 ctx.check_cancelled()
+                seg_start = round(float(seg.start) + range_start, 3)
+                seg_end = round(float(seg.end) + range_start, 3)
                 words_out: list[dict[str, Any]] = []
                 if getattr(seg, "words", None):
                     for w in seg.words:
+                        raw_prob = getattr(w, "probability", None)
                         words_out.append(
                             {
-                                "start": round(float(w.start), 3),
-                                "end": round(float(w.end), 3),
+                                "start": round(float(w.start) + range_start, 3),
+                                "end": round(float(w.end) + range_start, 3),
                                 "word": str(w.word),
-                                "probability": round(float(getattr(w, "probability", 0.0) or 0.0), 4),
+                                "probability": round(float(raw_prob), 4) if raw_prob is not None else None,
                             }
                         )
+
+                raw_lp = getattr(seg, "avg_logprob", None)
+                avg_lp = round(float(raw_lp), 4) if raw_lp is not None else None
+                raw_ns = getattr(seg, "no_speech_prob", None)
+                no_speech = round(float(raw_ns), 4) if raw_ns is not None else None
+                confidence = (
+                    round(min(1.0, max(0.0, math.exp(float(raw_lp)))), 4)
+                    if raw_lp is not None and float(raw_lp) <= 0.0
+                    else None
+                )
+                overlap_flag = (prev_end > 0 and seg_start < prev_end - 0.05) or _has_diarization_overlap(
+                    seg_start, seg_end
+                )
+                prev_end = max(prev_end, seg_end)
+
                 segments_out.append(
                     {
                         "index": idx,
-                        "start": round(float(seg.start), 3),
-                        "end": round(float(seg.end), 3),
+                        "start": seg_start,
+                        "end": seg_end,
                         "text": str(seg.text).strip(),
-                        "avg_logprob": round(float(getattr(seg, "avg_logprob", 0.0) or 0.0), 4),
-                        "no_speech_prob": round(float(getattr(seg, "no_speech_prob", 0.0) or 0.0), 4),
+                        "confidence": confidence,
+                        "avg_logprob": avg_lp,
+                        "no_speech_prob": no_speech,
+                        "overlap_flag": overlap_flag,
                         "words": words_out,
                     }
                 )
                 if duration > 0:
                     pct = min(99.0, (float(seg.end) / duration) * 100.0)
-                    ctx.emit_progress(pct, "transcribing", f"{seg.end:.1f}s / {duration:.1f}s")
+                    ctx.emit_progress(pct, "transcribing", f"{seg_start:.1f}s / {duration + range_start:.1f}s")
 
+            raw_lang_prob = getattr(info, "language_probability", None)
             doc = {
                 "language": getattr(info, "language", language) or "unknown",
-                "language_probability": round(
-                    float(getattr(info, "language_probability", 0.0) or 0.0), 4
+                "language_probability": (
+                    round(float(raw_lang_prob), 4) if raw_lang_prob is not None else None
                 ),
                 "duration": round(duration, 3),
+                "range_start_sec": range_start,
                 "model": model_size,
                 "device": run_device,
                 "compute_type": run_compute,

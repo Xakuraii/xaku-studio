@@ -12,6 +12,7 @@ from xakustudio.core.errors import (
     ProviderUnavailableError,
     TaskExecutionError,
 )
+from xakustudio.core.model_registry import register_loaded_model, unregister_loaded_model
 
 if TYPE_CHECKING:
     from xakustudio.worker.server import TaskContext
@@ -28,13 +29,17 @@ def unload_all() -> None:
     with _MODEL_LOCK:
         _CACHED_MODEL = None
         _CACHED_DEVICE = None
+    unregister_loaded_model("hdemucs-separation")
 
 
 def _select_device(requested: str, torch_mod: Any) -> str:
     req = (requested or "auto").strip().lower()
     if req == "cuda":
         if not torch_mod.cuda.is_available():
-            raise ProviderUnavailableError("CUDA requested for audio separation, but CUDA is unavailable")
+            raise ProviderUnavailableError(
+                "hdemucs-separation",
+                "CUDA requested for audio separation, but CUDA is unavailable",
+            )
         return "cuda"
     if req == "cpu":
         return "cpu"
@@ -53,6 +58,7 @@ def _get_hdemucs_model(device: str) -> tuple[Any, int]:
         model.eval()
         _CACHED_MODEL = model
         _CACHED_DEVICE = device
+        register_loaded_model("hdemucs-separation", unload_all)
         return model, int(bundle.sample_rate)
 
 
@@ -64,7 +70,8 @@ def separate_sources_chunked(
     segment_sec: float = 7.0,
     overlap_sec: float = 0.8,
     ctx: TaskContext | None = None,
-) -> tuple[Any, Any]:
+    return_all_stems: bool = False,
+) -> tuple[Any, ...]:
     """Run overlap-add chunked separation returning (bgm_tensor, vocals_tensor) of shape (2, N).
 
     Model output channels follow HDemucs order [drums, bass, other, vocals].
@@ -128,14 +135,20 @@ def separate_sources_chunked(
     out_sources = out_sources * (std + 1e-8) + mean
     bgm = out_sources[0] + out_sources[1] + out_sources[2]
     vocals = out_sources[3]
+    if return_all_stems:
+        return bgm, vocals, out_sources[0], out_sources[1], out_sources[2]
     return bgm, vocals
 
 
 def handle_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
-    """Separate dialogue vocals from background music & SFX into stereo 48 kHz WAV stems."""
+    """Separate dialogue vocals and optional 4 stems from background audio into stereo WAVs."""
     audio_path = str(payload.get("audio_path") or "").strip()
     bgm_output_path = str(payload.get("bgm_output_path") or "").strip()
     vocals_output_path = str(payload.get("vocals_output_path") or "").strip()
+    separate_four_stems = bool(payload.get("separate_four_stems", False))
+    drums_output_path = str(payload.get("drums_output_path") or "").strip()
+    bass_output_path = str(payload.get("bass_output_path") or "").strip()
+    other_output_path = str(payload.get("other_output_path") or "").strip()
     requested_device = str(payload.get("device") or "auto")
     unload_after = bool(payload.get("unload_after", True))
 
@@ -149,7 +162,8 @@ def handle_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str
         import torchaudio  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ProviderUnavailableError(
-            f"PyTorch / torchaudio required for audio separation: {exc}"
+            "hdemucs-separation",
+            f"PyTorch / torchaudio required for audio separation: {exc}",
         ) from exc
 
     device = _select_device(requested_device, torch)
@@ -158,36 +172,63 @@ def handle_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str
     stereo_np, orig_sr = load_wav_stereo_float32(audio_path)
     duration_ms = round((stereo_np.shape[1] / max(1, orig_sr)) * 1000.0)
 
-    try:
-        ctx.emit_progress(10.0, "loading_model", f"Loading HDemucs separator ({device})...")
-        model, model_sr = _get_hdemucs_model(device)
+    def _run_separation(run_device: str) -> tuple[Any, ...]:
+        ctx.emit_progress(10.0, "loading_model", f"Loading HDemucs separator ({run_device})...")
+        model, model_sr = _get_hdemucs_model(run_device)
         mix_tensor = torch.from_numpy(stereo_np)
         if orig_sr != model_sr:
             mix_tensor = torchaudio.functional.resample(mix_tensor, orig_sr, model_sr)
 
-        bgm_tensor, vocals_tensor = separate_sources_chunked(
+        bgm_t, vocals_t, drums_t, bass_t, other_t = separate_sources_chunked(
             model=model,
             mix=mix_tensor,
             sample_rate=model_sr,
-            device=device,
+            device=run_device,
             ctx=ctx,
+            return_all_stems=True,
         )
-
         if orig_sr != model_sr:
-            bgm_tensor = torchaudio.functional.resample(bgm_tensor, model_sr, orig_sr)
-            vocals_tensor = torchaudio.functional.resample(vocals_tensor, model_sr, orig_sr)
+            bgm_t = torchaudio.functional.resample(bgm_t, model_sr, orig_sr)
+            vocals_t = torchaudio.functional.resample(vocals_t, model_sr, orig_sr)
+            if separate_four_stems:
+                drums_t = torchaudio.functional.resample(drums_t, model_sr, orig_sr)
+                bass_t = torchaudio.functional.resample(bass_t, model_sr, orig_sr)
+                other_t = torchaudio.functional.resample(other_t, model_sr, orig_sr)
+        return bgm_t, vocals_t, drums_t, bass_t, other_t
+
+    extra_paths: dict[str, str] = {}
+    try:
+        try:
+            bgm_t, vocals_t, drums_t, bass_t, other_t = _run_separation(device)
+        except torch.cuda.OutOfMemoryError as exc:
+            unload_all()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            if requested_device == "auto" and device == "cuda":
+                device = "cpu"
+                ctx.emit_progress(10.0, "fallback_cpu", "CUDA VRAM exhausted; retrying HDemucs on CPU...")
+                bgm_t, vocals_t, drums_t, bass_t, other_t = _run_separation("cpu")
+            else:
+                raise OutOfMemoryError(f"CUDA VRAM exhausted during audio separation: {exc}") from exc
 
         target_len = stereo_np.shape[1]
-        bgm_np = bgm_tensor[:, :target_len].numpy()
-        vocals_np = vocals_tensor[:, :target_len].numpy()
+        bgm_np = bgm_t[:, :target_len].numpy()
+        vocals_np = vocals_t[:, :target_len].numpy()
 
         ctx.emit_progress(92.0, "writing_stems", "Writing separated BGM and vocal stems...")
         save_wav_pcm16(bgm_output_path, bgm_np, orig_sr)
         save_wav_pcm16(vocals_output_path, vocals_np, orig_sr)
-    except torch.cuda.OutOfMemoryError as exc:
-        unload_all()
-        torch.cuda.empty_cache()
-        raise OutOfMemoryError(f"CUDA VRAM exhausted during audio separation: {exc}") from exc
+
+        if separate_four_stems:
+            bgm_dir = Path(bgm_output_path).parent
+            stem_targets = [
+                ("drums", drums_output_path or str(bgm_dir / "drums_48k.wav"), drums_t),
+                ("bass", bass_output_path or str(bgm_dir / "bass_48k.wav"), bass_t),
+                ("other", other_output_path or str(bgm_dir / "other_48k.wav"), other_t),
+            ]
+            for name, path_out, tensor in stem_targets:
+                save_wav_pcm16(path_out, tensor[:, :target_len].numpy(), orig_sr)
+                extra_paths[f"{name}_output_path"] = str(Path(path_out).resolve())
     finally:
         if unload_after:
             unload_all()
@@ -202,4 +243,6 @@ def handle_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str
         "duration_ms": duration_ms,
         "bgm_output_path": str(Path(bgm_output_path).resolve()),
         "vocals_output_path": str(Path(vocals_output_path).resolve()),
+        "note": "Music-source separation may retain residual dialogue reverb or blend overlapping SFX across stems.",
+        **extra_paths,
     }

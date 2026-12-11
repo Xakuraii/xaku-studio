@@ -11,8 +11,24 @@ pub async fn start_transcription(
     service: State<'_, Arc<TranscriptionService>>,
     project_id: String,
     model_size: Option<String>,
+    language: Option<String>,
 ) -> Result<Vec<TaskRecord>, String> {
-    service.start(&project_id, model_size).await
+    service
+        .start_with_language(&project_id, model_size, language)
+        .await
+}
+
+#[tauri::command]
+pub async fn retranscribe_segment(
+    service: State<'_, Arc<TranscriptionService>>,
+    project_id: String,
+    segment_id: String,
+    model_size: Option<String>,
+    language: Option<String>,
+) -> Result<Vec<TaskRecord>, String> {
+    service
+        .retranscribe_segment(&project_id, &segment_id, model_size, language)
+        .await
 }
 
 #[tauri::command]
@@ -66,6 +82,7 @@ pub async fn create_speaker(
         is_user_overridden: 1,
         created_at: String::new(),
         updated_at: String::new(),
+        ..Default::default()
     };
     db.insert_speaker(&record).await?;
     Ok(record)
@@ -107,4 +124,59 @@ pub async fn split_segment(
     char_index: usize,
 ) -> Result<Vec<DialogueSegmentRecord>, String> {
     db.split_segment(&segment_id, char_index).await
+}
+
+#[tauri::command]
+pub async fn merge_segments(
+    service: State<'_, Arc<TranscriptionService>>,
+    segment_id_a: String,
+    segment_id_b: String,
+) -> Result<Vec<DialogueSegmentRecord>, String> {
+    service.merge_segments(&segment_id_a, &segment_id_b).await
+}
+
+#[tauri::command]
+pub async fn search_replace_transcript(
+    service: State<'_, Arc<TranscriptionService>>,
+    project_id: String,
+    search: String,
+    replace: String,
+    match_case: Option<bool>,
+) -> Result<usize, String> {
+    service
+        .search_replace_transcript(&project_id, &search, &replace, match_case.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn update_segment_timestamps(
+    service: State<'_, Arc<TranscriptionService>>,
+    segment_id: String,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<DialogueSegmentRecord, String> {
+    service
+        .update_segment_timestamps(&segment_id, start_ms, end_ms)
+        .await
+}
+
+#[tauri::command]
+pub async fn export_transcript(
+    service: State<'_, Arc<TranscriptionService>>,
+    project_id: String,
+    format: String,
+) -> Result<String, String> {
+    service.export_transcript(&project_id, &format).await
+}
+
+#[tauri::command]
+pub async fn import_transcript(
+    service: State<'_, Arc<TranscriptionService>>,
+    project_id: String,
+    format: String,
+    content: String,
+) -> Result<Vec<DialogueSegmentRecord>, String> {
+    service
+        .import_transcript(&project_id, &format, &content)
+        .await
 }

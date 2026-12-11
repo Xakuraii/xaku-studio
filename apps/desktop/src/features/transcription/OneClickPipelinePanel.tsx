@@ -2,11 +2,13 @@ import { useState } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AutoDubConfig } from "@xakustudio/shared";
 import {
-  CheckCircle2,
   AudioLines,
-  Languages,
+  CheckCircle2,
   Film,
+  Languages,
+  PauseCircle,
   Play,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Square,
@@ -33,10 +35,23 @@ const TASK_LABELS: Record<string, string> = {
   "transcript.persist": "Save Transcript",
   "speakers.apply": "Assign Speakers",
   "pipeline.ensure_speakers": "Default Speaker Setup",
+  "pipeline.analyze_emotions": "Emotion Detection",
+  "pipeline.review_gate": "Manual Review Gate",
   "pipeline.translate": "Khmer Translation",
   "pipeline.synthesize_tts": "Khmer Speech Synthesis",
   "pipeline.mix_and_subtitles": "Audio Sync & Subtitles",
-  "export.render": "Render MP4 & QA",
+  "export.render": "Render Video & QA",
+};
+
+const RERUN_STAGE_BY_TASK: Record<string, string> = {
+  "stt.transcribe": "transcription",
+  "diarization.run": "diarization",
+  "pipeline.analyze_emotions": "emotion",
+  "pipeline.translate": "translation",
+  "pipeline.synthesize_tts": "tts",
+  "audio.separate": "separation",
+  "pipeline.mix_and_subtitles": "mix",
+  "export.render": "export",
 };
 
 function statusTone(
@@ -84,11 +99,18 @@ export function OneClickPipelinePanel({
   const setActiveSection = useAppStore((s) => s.setActiveSection);
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [presetMode, setPresetMode] = useState<"performance" | "balanced" | "quality" | "custom">("balanced");
   const [config, setConfig] = useState<AutoDubConfig>({
     model_size: "auto",
     include_diarization: true,
     scene_context: "",
     translation_model: "gemini-4-hydrogen",
+    translation_provider_id: "gemini",
+    cloud_consent: true,
+    analyze_emotions: true,
+    pause_after_transcription: false,
+    pause_after_translation: false,
+    custom_instructions: "",
     audio_mix: {
       original_mode: "duck",
       original_gain_db: -2.0,
@@ -112,6 +134,34 @@ export function OneClickPipelinePanel({
     },
   });
 
+  function applyPresetMode(mode: "performance" | "balanced" | "quality" | "custom") {
+    setPresetMode(mode);
+    if (mode === "performance") {
+      setConfig((c) => ({
+        ...c,
+        model_size: "small",
+        separate_audio: false,
+        analyze_emotions: false,
+        export_config: { ...c.export_config, quality_preset: "fast" },
+      }));
+    } else if (mode === "balanced") {
+      setConfig((c) => ({
+        ...c,
+        model_size: "auto",
+        analyze_emotions: true,
+        export_config: { ...c.export_config, quality_preset: "balanced" },
+      }));
+    } else if (mode === "quality") {
+      setConfig((c) => ({
+        ...c,
+        model_size: "large-v3-turbo",
+        separate_audio: true,
+        analyze_emotions: true,
+        export_config: { ...c.export_config, quality_preset: "high" },
+      }));
+    }
+  }
+
   const statusQuery = useQuery({
     queryKey: ["pipeline", "status", projectId],
     queryFn: () => getAutoDubStatus(projectId!),
@@ -122,10 +172,13 @@ export function OneClickPipelinePanel({
 
   const runStatus = statusQuery.data;
   const isRunning = runStatus?.overall_status === "running";
+  const isPausedReview = Boolean(runStatus?.paused_for_review);
   const saved = Boolean(config.use_saved_translations);
+  const usingCloudTranslation = (config.translation_provider_id ?? "gemini") === "gemini";
   const needsLines = saved && (!totalLines || translated !== totalLines);
   const needsMedia = !projectId || hasAudio === false;
-  const needsKey = !saved && geminiMissing;
+  const needsKey = !saved && usingCloudTranslation && geminiMissing;
+  const needsConsent = !saved && usingCloudTranslation && config.cloud_consent === false;
   const savingLines = useIsMutating({ mutationKey: ["translation", "save", projectId] }) > 0;
 
   const startMutation = useMutation({
@@ -183,6 +236,10 @@ export function OneClickPipelinePanel({
               <span className="font-mono text-muted-foreground">
                 {runStatus.completed_steps}/{runStatus.total_steps} steps ·{" "}
                 {Math.round(runStatus.overall_progress)}%
+                {runStatus.estimated_remaining_seconds != null &&
+                runStatus.estimated_remaining_seconds > 0
+                  ? ` · ~${Math.round(runStatus.estimated_remaining_seconds)}s left`
+                  : ""}
               </span>
             </div>
           )}
@@ -203,10 +260,47 @@ export function OneClickPipelinePanel({
             </label>
           ))}
         </fieldset>
-        <details className="rounded-lg border border-border px-3 py-2.5">
+          <details className="rounded-lg border border-border px-3 py-2.5">
           <summary className="cursor-pointer text-sm font-medium">Audio and export settings</summary>
           <fieldset disabled={isRunning || startMutation.isPending} className="mt-4 space-y-4">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Performance Preset
+                </label>
+                <select
+                  aria-label="Pipeline Performance Preset"
+                  className="w-full rounded border border-border bg-surface px-2.5 py-1.5 text-foreground"
+                  value={presetMode}
+                  onChange={(e) =>
+                    applyPresetMode(
+                      e.target.value as "performance" | "balanced" | "quality" | "custom"
+                    )
+                  }
+                >
+                  <option value="performance">Performance (Low VRAM)</option>
+                  <option value="balanced">Balanced (Default)</option>
+                  <option value="quality">Quality (High Accuracy)</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+              {!saved && <div>
+                <label className="mb-1 block text-muted-foreground">
+                  Translation Engine
+                </label>
+                <select
+                  aria-label="Pipeline Translation Provider"
+                  className="w-full rounded border border-border bg-surface px-2.5 py-1.5 text-foreground"
+                  value={config.translation_provider_id ?? "gemini"}
+                  onChange={(e) => {
+                    setPresetMode("custom");
+                    setConfig((c) => ({ ...c, translation_provider_id: e.target.value }));
+                  }}
+                >
+                  <option value="gemini">Gemini Cloud (Context-Aware)</option>
+                  <option value="local-nllb">Local NLLB-200 (Offline)</option>
+                </select>
+              </div>}
               {!saved && <div>
                 <label className="mb-1 block text-muted-foreground">
                   Whisper Model
@@ -338,8 +432,59 @@ export function OneClickPipelinePanel({
                     }
                     className="accent-primary"
                   />
-                  <span>Auto-Export Final MP4 &amp; QA</span>
+                  <span>Auto-Export Final Video &amp; QA</span>
                 </label>
+
+                {!saved && (
+                  <>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.analyze_emotions ?? true}
+                        onChange={(e) =>
+                          setConfig((c) => ({ ...c, analyze_emotions: e.target.checked }))
+                        }
+                        className="accent-primary"
+                      />
+                      <span>Detect Dialogue Emotions</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.pause_after_transcription ?? false}
+                        onChange={(e) =>
+                          setConfig((c) => ({ ...c, pause_after_transcription: e.target.checked }))
+                        }
+                        className="accent-primary"
+                      />
+                      <span>Pause After STT Review</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.pause_after_translation ?? false}
+                        onChange={(e) =>
+                          setConfig((c) => ({ ...c, pause_after_translation: e.target.checked }))
+                        }
+                        className="accent-primary"
+                      />
+                      <span>Pause After Translation Review</span>
+                    </label>
+                    {usingCloudTranslation && (
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.cloud_consent ?? true}
+                          onChange={(e) =>
+                            setConfig((c) => ({ ...c, cloud_consent: e.target.checked }))
+                          }
+                          className="accent-primary"
+                        />
+                        <span>Allow sending script text to Gemini Cloud</span>
+                      </label>
+                    )}
+                  </>
+                )}
               </div>
           </fieldset>
         </details>
@@ -351,18 +496,24 @@ export function OneClickPipelinePanel({
               <Button size="sm" variant="secondary" onClick={onReview}>Review translations ({translated}/{totalLines})</Button>
             ) : needsKey ? (
               <Button size="sm" variant="secondary" onClick={() => setActiveSection("models")}>Configure Gemini translation key</Button>
+            ) : needsConsent ? (
+              <span className="text-amber-400">Enable Gemini consent or switch to Local NLLB-200 in settings.</span>
             ) : saved ? `${translated} translated lines` : config.auto_export ? "Output · Dubbed MP4" : "Output · Audio mix and subtitles"}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {runStatus?.can_resume && !isRunning && (
+            {(runStatus?.can_resume || isPausedReview) && !isRunning && (
               <Button
                 size="sm"
                 variant="secondary"
                 disabled={!inTauri || !projectId || resumeMutation.isPending}
                 onClick={() => resumeMutation.mutate()}
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Resume Failed / Interrupted Run
+                {isPausedReview ? (
+                  <PauseCircle className="h-3.5 w-3.5" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                {isPausedReview ? "Approve & Continue Run" : "Resume Failed / Interrupted Run"}
               </Button>
             )}
 
@@ -393,7 +544,7 @@ export function OneClickPipelinePanel({
             <Button
               size="sm"
               disabled={
-                !inTauri || needsMedia || needsLines || needsKey || isRunning || projectBusy || savingLines ||
+                !inTauri || needsMedia || needsLines || needsKey || needsConsent || isRunning || projectBusy || savingLines ||
                 startMutation.isPending || resumeMutation.isPending || cancelMutation.isPending
               }
               onClick={() => startMutation.mutate()}
@@ -436,7 +587,36 @@ export function OneClickPipelinePanel({
                       ) : null}
                       {TASK_LABELS[t.task_type] ?? t.task_type}
                     </span>
-                    <Badge tone={statusTone(t.status)}>{t.status}</Badge>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Badge tone={statusTone(t.status)}>{t.status}</Badge>
+                      {!isRunning &&
+                        projectId &&
+                        RERUN_STAGE_BY_TASK[t.task_type] &&
+                        (t.status === "completed" || t.status === "failed") && (
+                          <button
+                            type="button"
+                            title="Re-run from this stage"
+                            onClick={async () => {
+                              try {
+                                const api = await import("@/lib/tauri");
+                                if (typeof api.rerunPipelineStage === "function") {
+                                  const st = await api.rerunPipelineStage(
+                                    projectId,
+                                    RERUN_STAGE_BY_TASK[t.task_type]
+                                  );
+                                  queryClient.setQueryData(["pipeline", "status", st.project_id], st);
+                                  setFeedback(`Re-running from stage "${RERUN_STAGE_BY_TASK[t.task_type]}".`);
+                                }
+                              } catch (err) {
+                                setFeedback(err instanceof Error ? err.message : String(err));
+                              }
+                            }}
+                            className="rounded p-0.5 text-muted-foreground hover:bg-surface-elevated hover:text-foreground cursor-pointer"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                          </button>
+                        )}
+                    </div>
                   </div>
                   <div className="break-words text-[11px] text-muted-foreground">
                     {t.error_message || t.stage_message}

@@ -9,7 +9,7 @@ use crate::core::projects::{non_destructive_target_path, sanitize_folder_name};
 use crate::core::studio::StudioService;
 use crate::database::{AppDatabase, ExportRecord, SubtitleRecord, TaskRecord};
 use crate::media::ffmpeg::{
-    probe_audio_qa, render_localized_mp4, AudioQaMetrics, VideoExportConfig,
+    probe_audio_qa, render_localized_mp4, AudioQaMetrics, SubtitleMaskBox, VideoExportConfig,
 };
 use crate::media::ffprobe::inspect_media;
 use crate::media::preview_server::MediaPreviewServer;
@@ -368,15 +368,27 @@ impl ExportService {
             .await
             .map_err(|e| format!("Failed to create exports directory: {e}"))?;
 
+        let container = match config.container.trim().to_ascii_lowercase().as_str() {
+            "mkv" => "mkv",
+            "webm" => "webm",
+            _ => "mp4",
+        };
         let raw_stem = config
             .output_filename
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim_end_matches(".mp4").trim_end_matches(".MP4"))
+            .map(|s| {
+                s.trim_end_matches(".mp4")
+                    .trim_end_matches(".MP4")
+                    .trim_end_matches(".mkv")
+                    .trim_end_matches(".MKV")
+                    .trim_end_matches(".webm")
+                    .trim_end_matches(".WEBM")
+            })
             .unwrap_or(&project.name);
         let safe_stem = sanitize_folder_name(raw_stem)
             .unwrap_or_else(|_| "xakustudio_export".to_string());
-        let output_mp4 = non_destructive_target_path(&exports_dir, &format!("{safe_stem}.mp4"));
+        let output_mp4 = non_destructive_target_path(&exports_dir, &format!("{safe_stem}.{container}"));
 
         let export_id = Uuid::new_v4().to_string();
         let config_json = serde_json::to_string(&config)
@@ -385,13 +397,14 @@ impl ExportService {
             id: export_id.clone(),
             project_id: project_id.to_string(),
             output_path: output_mp4.to_string_lossy().into_owned(),
-            format: "mp4".to_string(),
+            format: container.to_string(),
             config_json: config_json.clone(),
             qa_report_json: "{}".to_string(),
             status: "queued".to_string(),
             file_size_bytes: None,
             duration_ms: None,
             created_at: String::new(),
+            ..Default::default()
         };
         self.db.insert_export(&record).await?;
 
@@ -463,15 +476,17 @@ impl ExportService {
             .await;
 
         if let Err((code, msg)) = &res {
-            let err_report = json!({
-                "passed": false,
-                "error_message": msg,
-                "checks": [],
-            });
-            let _ = self
-                .db
-                .update_export_result(&export_id, "failed", &err_report.to_string(), None, None)
-                .await;
+            if code != "ExportQaFailed" {
+                let err_report = json!({
+                    "passed": false,
+                    "error_message": msg,
+                    "checks": [],
+                });
+                let _ = self
+                    .db
+                    .update_export_result(&export_id, "failed", &err_report.to_string(), None, None)
+                    .await;
+            }
             return Err((code.clone(), msg.clone()));
         }
 
@@ -536,8 +551,29 @@ impl ExportService {
 
         let _ = self
             .db
-            .update_task_progress(&task.id, 40.0, "Encoding localized MP4 video...")
+            .update_task_progress(&task.id, 40.0, "Encoding localized video...")
             .await;
+
+        let mut effective_config = config.clone();
+        if effective_config.masks.is_empty() {
+            if let Ok(db_masks) = self.db.list_subtitle_masks(project_id).await {
+                effective_config.masks = db_masks
+                    .into_iter()
+                    .filter(|m| m.enabled != 0)
+                    .map(|m| SubtitleMaskBox {
+                        x: m.x,
+                        y: m.y,
+                        width: m.width,
+                        height: m.height,
+                        mode: m.mode,
+                        color: m.color,
+                        blur_strength: m.blur_strength,
+                        start_ms: Some(m.start_ms),
+                        end_ms: Some(m.end_ms),
+                    })
+                    .collect();
+            }
+        }
 
         let encoder_used = render_localized_mp4(
             Path::new(&source_video.file_path),
@@ -545,7 +581,7 @@ impl ExportService {
             burn_in_ass.as_deref(),
             soft_srt.as_deref(),
             output_mp4,
-            config,
+            &effective_config,
         )
         .await
         .map_err(|e| ("ExportRenderError".to_string(), e))?;

@@ -215,6 +215,7 @@ export interface SpeakerRecord {
   voice_id: string | null;
   voice_settings_json: string;
   is_user_overridden: number;
+  character_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -222,6 +223,7 @@ export interface SpeakerRecord {
 export interface DialogueSegmentRecord {
   id: string;
   project_id: string;
+  episode_id?: string | null;
   segment_index: number;
   speaker_id: string | null;
   start_ms: number;
@@ -231,6 +233,11 @@ export interface DialogueSegmentRecord {
   words_json: string;
   emotion_est: string;
   emotion_confidence: number;
+  emotion_override?: string | null;
+  style_instruction?: string;
+  confidence?: number | null;
+  is_overlapping?: number;
+  character_id?: string | null;
   translated_text: string;
   translated_text_auto: string;
   translation_status: string;
@@ -238,6 +245,8 @@ export interface DialogueSegmentRecord {
   tts_voice_id: string | null;
   tts_audio_path: string | null;
   tts_duration_ms: number | null;
+  tts_settings_json?: string;
+  qa_flags_json?: string;
   sync_mode: string;
   speed_ratio: number;
   gain_db: number;
@@ -333,8 +342,14 @@ export interface SubtitleStyleRecord {
   shadow_color: string;
   shadow_depth: number;
   bg_opacity: number;
+  bg_color?: string;
   alignment: number;
   margin_v: number;
+  margin_l?: number;
+  margin_r?: number;
+  line_spacing?: number;
+  max_chars_per_line?: number;
+  safe_area_pct?: number;
   is_default: number;
 }
 
@@ -357,8 +372,20 @@ export interface SubtitleExportResult {
   content: string;
 }
 
+export interface SubtitleMaskBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  mode: string;
+  color: string;
+  blur_strength: number;
+  start_ms?: number | null;
+  end_ms?: number | null;
+}
+
 export interface VideoExportConfig {
-  encoder: "auto" | "libx264" | "h264_nvenc";
+  encoder: "auto" | "libx264" | "h264_nvenc" | "libx265" | "hevc_nvenc" | "libsvtav1" | "libvpx-vp9" | "copy";
   quality_preset: "fast" | "balanced" | "high";
   subtitle_mode: "burn_in" | "soft_track" | "both" | "none";
   audio_source: "dubbed_mix" | "dialogue_bus" | "original";
@@ -367,6 +394,26 @@ export interface VideoExportConfig {
   mask_bottom_subtitle_bar: boolean;
   mask_height_pct: number;
   output_filename: string | null;
+  container?: "mp4" | "mkv" | "webm";
+  video_codec?: "h264" | "h265" | "av1" | "vp9" | "copy";
+  resolution?: "original" | "1080p" | "720p" | "480p";
+  fps?: number | null;
+  video_bitrate_kbps?: number | null;
+  exclude_embedded_subtitles?: boolean;
+  target_lang_code?: string | null;
+  masks?: SubtitleMaskBox[];
+}
+
+export interface AudioDspConfig {
+  noise_reduction: boolean;
+  eq_low_db: number;
+  eq_mid_db: number;
+  eq_high_db: number;
+  compressor: boolean;
+  loudnorm: boolean;
+  limiter: boolean;
+  gain_db: number;
+  pan: number;
 }
 
 export interface QaCheckItem {
@@ -440,6 +487,14 @@ export interface AutoDubConfig {
   auto_export: boolean;
   export_config: VideoExportConfig;
   separate_audio?: boolean;
+  translation_provider_id?: string;
+  cloud_consent?: boolean | null;
+  analyze_emotions?: boolean;
+  pause_after_transcription?: boolean;
+  pause_after_translation?: boolean;
+  custom_instructions?: string;
+  source_lang?: string | null;
+  target_lang?: string | null;
 }
 
 export interface AutoDubRunStatus {
@@ -450,7 +505,373 @@ export interface AutoDubRunStatus {
   completed_steps: number;
   total_steps: number;
   can_resume: boolean;
+  paused_for_review?: boolean;
+  estimated_remaining_seconds?: number | null;
   tasks: TaskRecord[];
   latest_export_id: string | null;
   latest_export_status: string | null;
+}
+
+export interface EpisodeRecord {
+  id: string;
+  project_id: string;
+  episode_number: number;
+  title: string;
+  source_asset_id: string | null;
+  status: string;
+  settings_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectSnapshotRecord {
+  id: string;
+  project_id: string;
+  label: string;
+  snapshot_json: string;
+  created_at: string;
+}
+
+export interface MissingAssetItem {
+  asset_id: string;
+  role: string;
+  expected_path: string;
+}
+
+export interface VoiceProfileRecord {
+  id: string;
+  display_name: string;
+  provider_id: string;
+  voice_mode: string;
+  reference_audio_path: string | null;
+  reference_transcript: string;
+  language: string;
+  characteristics_json: string;
+  preferred_style: string;
+  model_id: string;
+  model_revision: string;
+  generation_settings_json: string;
+  authorization_note: string;
+  authorization_confirmed: number;
+  preview_audio_path: string | null;
+  duration_ms: number | null;
+  quality_report_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PronunciationEntryRecord {
+  id: string;
+  project_id: string | null;
+  language: string;
+  term: string;
+  replacement: string;
+  phoneme_hint: string;
+  notes: string;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CharacterRecord {
+  id: string;
+  name: string;
+  avatar_path: string | null;
+  voice_profile_id: string | null;
+  preferred_language: string;
+  speaking_style: string;
+  pronunciation_prefs_json: string;
+  translation_prefs_json: string;
+  embedding_json: string | null;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CharacterRelationshipRecord {
+  id: string;
+  character_a_id: string;
+  character_b_id: string;
+  relationship_type: string;
+  formality: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface CharacterProfileOverview {
+  character: CharacterRecord;
+  relationships: CharacterRelationshipRecord[];
+  dialogue_count: number;
+}
+
+export interface CharacterMatchSuggestion {
+  speaker_id: string;
+  speaker_name: string;
+  character_id: string;
+  character_name: string;
+  similarity: number;
+  auto_merged: boolean;
+}
+
+export interface EmotionStyleInfo {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface TranslationOptions {
+  provider_id?: string | null;
+  source_lang?: string | null;
+  target_lang?: string | null;
+  custom_instructions?: string | null;
+  include_alternatives?: boolean | null;
+  cloud_consent?: boolean | null;
+}
+
+export interface TranslationMemoryRecord {
+  id: string;
+  source_lang: string;
+  target_lang: string;
+  source_text: string;
+  target_text: string;
+  context_hash: string;
+  approved: number;
+  usage_count: number;
+  updated_at: string;
+}
+
+export interface TranslationHistoryRecord {
+  id: string;
+  segment_id: string;
+  translated_text: string;
+  provider_id: string;
+  model: string;
+  created_at: string;
+}
+
+export interface SegmentTimingDiagnostic {
+  segment_id: string;
+  segment_index: number;
+  slot_ms: number;
+  tts_duration_ms: number | null;
+  effective_tempo: number;
+  distortion_warning: string;
+  suggestion: string;
+  overlap_next_ms: number;
+}
+
+export interface TimingAlignmentReport {
+  project_id: string;
+  segments: SegmentTimingDiagnostic[];
+  excessive_stretch_count: number;
+  overlap_count: number;
+}
+
+export interface SceneItemView {
+  record: {
+    id: string;
+    project_id: string;
+    episode_id: string | null;
+    scene_index: number;
+    start_ms: number;
+    end_ms: number;
+    thumbnail_path: string | null;
+    summary: string;
+    created_at: string;
+  };
+  thumbnail_url: string | null;
+}
+
+export interface VisualCharacterView {
+  record: {
+    id: string;
+    project_id: string;
+    episode_id: string | null;
+    label: string;
+    character_id: string | null;
+    thumbnail_path: string | null;
+    embedding_json: string | null;
+    appearances_json: string;
+    confidence: number;
+    confirmed: number;
+    created_at: string;
+  };
+  thumbnail_url: string | null;
+}
+
+export interface SubtitleMaskRecord {
+  id: string;
+  project_id: string;
+  episode_id: string | null;
+  start_ms: number;
+  end_ms: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  mode: string;
+  color: string;
+  blur_strength: number;
+  tracked_keyframes_json: string;
+  enabled: number;
+  created_at: string;
+}
+
+export interface AudioTrackRecord {
+  id: string;
+  project_id: string;
+  episode_id: string | null;
+  track_type: string;
+  name: string;
+  volume_db: number;
+  pan: number;
+  muted: number;
+  solo: number;
+  locked: number;
+  dsp_json: string;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface AudioClipRecord {
+  id: string;
+  track_id: string;
+  project_id: string;
+  label: string;
+  file_path: string;
+  start_ms: number;
+  end_ms: number;
+  trim_start_ms: number;
+  trim_end_ms: number;
+  fade_in_ms: number;
+  fade_out_ms: number;
+  gain_db: number;
+  created_at: string;
+}
+
+export interface KhmerFontInfo {
+  family: string;
+  filename: string;
+  path: string;
+}
+
+export interface ProjectQaIssue {
+  id: string;
+  category: string;
+  severity: string;
+  title: string;
+  detail: string;
+  segment_id: string | null;
+  subtitle_id: string | null;
+  action_hint: string;
+}
+
+export interface ProjectQaReport {
+  project_id: string;
+  error_count: number;
+  warning_count: number;
+  checked_segments: number;
+  checked_subtitles: number;
+  issues: ProjectQaIssue[];
+  disclaimer: string;
+}
+
+export interface ModelCatalogItem {
+  model_id: string;
+  display_name: string;
+  capability: string;
+  provider_id: string;
+  revision: string;
+  languages: string[];
+  description: string;
+  estimated_size_mb: number;
+  installed_size_bytes: number;
+  min_ram_gb: number;
+  min_vram_gb: number;
+  installed: boolean;
+  local_path: string | null;
+  requires_auth: boolean;
+  auth_configured: boolean;
+  license: string;
+  attribution: string;
+  compatible_note: string;
+}
+
+export interface BatchJobItemView {
+  record: {
+    id: string;
+    job_id: string;
+    project_id: string;
+    episode_id: string | null;
+    item_order: number;
+    status: string;
+    progress: number;
+    pipeline_run_id: string | null;
+    error_message: string | null;
+    started_at: string | null;
+    completed_at: string | null;
+  };
+  project_name: string;
+  overall_status: string;
+  task_progress: number;
+}
+
+export interface BatchJobOverview {
+  job: {
+    id: string;
+    name: string;
+    status: string;
+    priority: number;
+    shared_config_json: string;
+    created_at: string;
+    updated_at: string;
+  };
+  items: BatchJobItemView[];
+  completed_count: number;
+  failed_count: number;
+  total_count: number;
+  overall_progress: number;
+  estimated_remaining_seconds: number | null;
+}
+
+export interface AppSettings {
+  theme: string;
+  ui_language: string;
+  default_projects_dir: string;
+  default_exports_dir: string;
+  model_storage_dir: string;
+  temp_storage_dir: string;
+  autosave_enabled: boolean;
+  autosave_interval_secs: number;
+  notifications_enabled: boolean;
+  default_stt_provider: string;
+  default_translation_provider: string;
+  default_tts_provider: string;
+  default_voice_cloning_provider: string;
+  default_emotion_provider: string;
+  default_separation_provider: string;
+  default_ocr_provider: string;
+  require_cloud_consent: boolean;
+  device_preference: string;
+  gpu_heavy_slots: number;
+  cpu_light_slots: number;
+  concurrent_batch_limit: number;
+  performance_preset: string;
+  cache_limit_mb: number;
+  prefer_hw_encoding: boolean;
+}
+
+export interface StorageBucketStats {
+  path: string;
+  size_bytes: number;
+  file_count: number;
+}
+
+export interface StorageUsageReport {
+  projects: StorageBucketStats;
+  models: StorageBucketStats;
+  cache: StorageBucketStats;
+  temp: StorageBucketStats;
+  voices: StorageBucketStats;
+  total_bytes: number;
 }

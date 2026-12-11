@@ -118,6 +118,7 @@ async fn scheduler_crash_recovery_dag_gpu_exclusivity_and_cancel_retry() {
             started_at: None,
             completed_at: None,
             created_at: String::new(),
+            ..Default::default()
         }],
         &[],
     )

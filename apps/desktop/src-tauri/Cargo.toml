@@ -1,6 +1,6 @@
 [package]
 name = "xakustudio"
-version = "0.1.0"
+version = "1.0.0"
 description = "XakuStudio AI-Powered Video Localization & Dubbing Studio"
 authors = ["XakuStudio Contributors"]
 edition = "2021"

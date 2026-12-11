@@ -4,6 +4,9 @@ import type { DialogueSegmentRecord, SpeakerRecord } from "@xakustudio/shared";
 import {
   AlertTriangle,
   BookOpen,
+  CheckCircle2,
+  Database,
+  History,
   Languages,
   Plus,
   RefreshCw,
@@ -12,12 +15,16 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { VirtualList } from "@/components/ui/VirtualList";
 import {
+  approveSegmentTranslation,
   deleteGlossaryEntry,
   isTauriRuntime,
   listGlossary,
   listProvidersStatus,
-  startTranslation,
+  listTranslationHistory,
+  lookupTranslationMemory,
+  startTranslationWithOptions,
   updateSegmentTranslation,
   upsertGlossaryEntry,
 } from "@/lib/tauri";
@@ -41,7 +48,10 @@ export function TranslationPanel({
   const setActiveSection = useAppStore((s) => s.setActiveSection);
 
   const [sceneContext, setSceneContext] = useState("");
+  const [providerId, setProviderId] = useState("gemini");
   const [model, setModel] = useState("gemini-4-hydrogen");
+  const [customInstructions, setCustomInstructions] = useState("");
+  const [cloudConsent, setCloudConsent] = useState(true);
   const [sourceTerm, setSourceTerm] = useState("");
   const [targetTerm, setTargetTerm] = useState("");
   const [termNotes, setTermNotes] = useState("");
@@ -51,6 +61,8 @@ export function TranslationPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [missingOnly, setMissingOnly] = useState(false);
+  const [tmSearch, setTmSearch] = useState("");
+  const [historySegId, setHistorySegId] = useState<string | null>(null);
   const visibleLines = useMemo(() => {
     const term = query.trim().normalize().toLowerCase();
     return segments.filter((line) =>
@@ -72,18 +84,44 @@ export function TranslationPanel({
     enabled: inTauri,
   });
 
+  const tmQuery = useQuery({
+    queryKey: ["translation", "tm", tmSearch],
+    queryFn: () => lookupTranslationMemory("zh", "km", tmSearch || undefined),
+    enabled: inTauri,
+  });
+
+  const historyQuery = useQuery({
+    queryKey: ["translation", "history", historySegId],
+    queryFn: () => listTranslationHistory(historySegId!),
+    enabled: inTauri && Boolean(historySegId),
+  });
+
   const translateMutation = useMutation({
     mutationFn: (segmentIds?: string[]) =>
-      startTranslation({
+      startTranslationWithOptions({
         projectId: projectId!,
         segmentIds,
         sceneContext,
-        model,
+        model: providerId === "local-nllb" ? "facebook/nllb-200-distilled-600M" : model,
+        options: {
+          provider_id: providerId,
+          custom_instructions: customInstructions || undefined,
+          cloud_consent: providerId === "gemini" ? cloudConsent : false,
+        },
       }),
     onSuccess: () => {
       setErrorMsg(null);
       queryClient.invalidateQueries({ queryKey: ["transcript", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["translation", "tm"] });
     },
+    onError: (err) => setErrorMsg(String(err)),
+  });
+
+  const approveMutation = useMutation({
+    mutationFn: ({ id, approved }: { id: string; approved: boolean }) =>
+      approveSegmentTranslation(id, approved),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["transcript", projectId] }),
     onError: (err) => setErrorMsg(String(err)),
   });
 
@@ -179,19 +217,61 @@ export function TranslationPanel({
           </CardHeader>
           <CardContent className="space-y-4 text-xs">
             <div className="space-y-1.5">
-              <label htmlFor="trans-model" className="text-muted-foreground">
-                Translation Model
+              <label htmlFor="trans-provider" className="text-muted-foreground">
+                Translation Provider
               </label>
               <select
-                id="trans-model"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
+                id="trans-provider"
+                value={providerId}
+                onChange={(e) => setProviderId(e.target.value)}
                 className="w-full rounded border border-border bg-surface-elevated px-2 py-1.5"
               >
-                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Default)</option>
-                <option value="gemini-4-argon">Gemini 4 Argon</option>
-                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+                <option value="gemini">Gemini Cloud (Context-Aware)</option>
+                <option value="local-nllb">Local NLLB-200 (Offline)</option>
               </select>
+            </div>
+
+            {providerId === "gemini" && (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="trans-model" className="text-muted-foreground">
+                    Translation Model
+                  </label>
+                  <select
+                    id="trans-model"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    className="w-full rounded border border-border bg-surface-elevated px-2 py-1.5"
+                  >
+                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Default)</option>
+                    <option value="gemini-4-argon">Gemini 4 Argon</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cloudConsent}
+                    onChange={(e) => setCloudConsent(e.target.checked)}
+                    className="accent-primary"
+                  />
+                  Consent to send dialogue lines &amp; scene notes to Gemini Cloud
+                </label>
+              </>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="custom-instr" className="text-muted-foreground">
+                Custom Localization Rules
+              </label>
+              <input
+                id="custom-instr"
+                type="text"
+                value={customInstructions}
+                onChange={(e) => setCustomInstructions(e.target.value)}
+                placeholder="e.g. Keep Khmer colloquial phrasing, short punchy lines"
+                className="w-full rounded border border-border bg-surface-elevated px-2.5 py-1.5 text-xs"
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -216,7 +296,8 @@ export function TranslationPanel({
                 !projectId ||
                 segments.length === 0 ||
                 isRunning ||
-                translateMutation.isPending
+                translateMutation.isPending ||
+                (providerId === "gemini" && !cloudConsent)
               }
               onClick={() => translateMutation.mutate(undefined)}
             >
@@ -294,6 +375,31 @@ export function TranslationPanel({
                   </div>
                 ))}
               </div>
+
+              <div className="space-y-2 border-t border-border pt-3">
+                <div className="flex items-center gap-1.5 font-medium text-foreground">
+                  <Database className="h-3.5 w-3.5 text-primary" />
+                  Translation Memory ({tmQuery.data?.length ?? 0})
+                </div>
+                <input
+                  type="search"
+                  value={tmSearch}
+                  onChange={(e) => setTmSearch(e.target.value)}
+                  placeholder="Search saved TM pairs..."
+                  className="w-full rounded border border-border bg-surface-elevated px-2 py-1 text-xs"
+                />
+                <div className="max-h-40 space-y-1 overflow-y-auto">
+                  {(tmQuery.data ?? []).slice(0, 12).map((tm) => (
+                    <div
+                      key={tm.id}
+                      className="rounded border border-border bg-surface px-2 py-1 text-[11px]"
+                    >
+                      <div className="truncate font-medium">{tm.source_text}</div>
+                      <div className="truncate text-primary">{tm.target_text}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -323,72 +429,152 @@ export function TranslationPanel({
             ) : visibleLines.length === 0 ? (
               <p role="status" className="p-3 text-muted-foreground">No dialogue matches these filters.</p>
             ) : (
-              visibleLines.map((seg) => {
-                const draft = draftTranslations[seg.id] ?? seg.translated_text;
-                const speakerName = seg.speaker_id
-                  ? speakerById.get(seg.speaker_id) ?? "Speaker"
-                  : "Unassigned";
-                return (
-                  <div
-                    key={seg.id}
-                    className="space-y-2 rounded-md border border-border bg-surface-elevated/40 p-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          #{seg.segment_index + 1}
-                        </span>
-                        <Badge tone="neutral">{speakerName}</Badge>
-                        <Badge
-                          tone={
-                            seg.translation_status === "edited"
-                              ? "primary"
-                              : seg.translation_status === "auto"
+              <VirtualList
+                items={visibleLines}
+                itemHeight={165}
+                containerHeight={560}
+                className="space-y-3"
+                getKey={(seg) => seg.id}
+                renderItem={(seg) => {
+                  const draft = draftTranslations[seg.id] ?? seg.translated_text;
+                  const speakerName = seg.speaker_id
+                    ? speakerById.get(seg.speaker_id) ?? "Speaker"
+                    : "Unassigned";
+                  const effEmotion =
+                    seg.emotion_override && seg.emotion_override.trim()
+                      ? seg.emotion_override
+                      : seg.emotion_est;
+                  const isApproved = seg.translation_status === "approved";
+                  const showingHistory = historySegId === seg.id;
+                  return (
+                    <div className="space-y-2 rounded-md border border-border bg-surface-elevated/40 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            #{seg.segment_index + 1}
+                          </span>
+                          <Badge tone="neutral">{speakerName}</Badge>
+                          {effEmotion && effEmotion !== "unestimated" && (
+                            <Badge tone="primary">{effEmotion}</Badge>
+                          )}
+                          <Badge
+                            tone={
+                              isApproved
                                 ? "success"
-                                : "neutral"
-                          }
-                        >
-                          {seg.translation_status}
-                        </Badge>
+                                : seg.translation_status === "edited"
+                                  ? "primary"
+                                  : seg.translation_status === "auto"
+                                    ? "success"
+                                    : "neutral"
+                            }
+                          >
+                            {seg.translation_status}
+                          </Badge>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant={isApproved ? "default" : "ghost"}
+                            disabled={!inTauri || approveMutation.isPending}
+                            onClick={() =>
+                              approveMutation.mutate({
+                                id: seg.id,
+                                approved: !isApproved,
+                              })
+                            }
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            {isApproved ? "Approved" : "Approve"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!inTauri}
+                            onClick={() =>
+                              setHistorySegId(showingHistory ? null : seg.id)
+                            }
+                          >
+                            <History className="h-3 w-3" />
+                            History
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!inTauri || isRunning || translateMutation.isPending}
+                            onClick={() => translateMutation.mutate([seg.id])}
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Regenerate Line
+                          </Button>
+                        </div>
                       </div>
 
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={!inTauri || isRunning || translateMutation.isPending}
-                        onClick={() => translateMutation.mutate([seg.id])}
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                        Regenerate Line
-                      </Button>
-                    </div>
+                      <div className="rounded bg-surface px-2.5 py-1.5 text-muted-foreground">
+                        {seg.source_text}
+                      </div>
 
-                    <div className="rounded bg-surface px-2.5 py-1.5 text-muted-foreground">
-                      {seg.source_text}
-                    </div>
-
-                    <textarea
-                      aria-label={`Translation for line ${seg.segment_index + 1}`}
-                      disabled={isRunning}
-                      rows={2}
-                      value={draft}
-                      placeholder="Enter or generate Khmer translation..."
-                      onChange={(e) =>
-                        setDraftTranslations((prev) => ({
-                          ...prev,
-                          [seg.id]: e.target.value,
-                        }))
-                      }
-                      onBlur={() => {
-                        if (draft !== seg.translated_text) {
-                          saveLineMutation.mutate({ id: seg.id, text: draft });
+                      <textarea
+                        aria-label={`Translation for line ${seg.segment_index + 1}`}
+                        disabled={isRunning}
+                        rows={2}
+                        value={draft}
+                        placeholder="Enter or generate Khmer translation..."
+                        onChange={(e) =>
+                          setDraftTranslations((prev) => ({
+                            ...prev,
+                            [seg.id]: e.target.value,
+                          }))
                         }
-                      }}
-                      className="w-full rounded border border-border bg-surface px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-                    />
-                  </div>
-                );
-              })
+                        onBlur={() => {
+                          if (draft !== seg.translated_text) {
+                            saveLineMutation.mutate({ id: seg.id, text: draft });
+                          }
+                        }}
+                        className="w-full rounded border border-border bg-surface px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
+                      />
+
+                      {showingHistory && (
+                        <div className="space-y-1 rounded border border-border bg-surface p-2 text-[11px]">
+                          <div className="font-medium text-muted-foreground">
+                            Previous revisions
+                          </div>
+                          {(historyQuery.data ?? []).length === 0 ? (
+                            <div className="text-muted-foreground">
+                              No saved revisions for this segment yet.
+                            </div>
+                          ) : (
+                            (historyQuery.data ?? []).map((h) => (
+                              <div
+                                key={h.id}
+                                className="flex items-center justify-between gap-2 border-b border-border/50 pb-1 last:border-0"
+                              >
+                                <span className="truncate">{h.translated_text}</span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setDraftTranslations((prev) => ({
+                                      ...prev,
+                                      [seg.id]: h.translated_text,
+                                    }));
+                                    saveLineMutation.mutate({
+                                      id: seg.id,
+                                      text: h.translated_text,
+                                    });
+                                  }}
+                                >
+                                  Use
+                                </Button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }}
+              />
             )}
           </CardContent>
         </Card>

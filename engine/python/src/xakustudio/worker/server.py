@@ -14,6 +14,7 @@ from typing import Any, TextIO
 
 from xakustudio.core.capabilities import probe_capabilities
 from xakustudio.core.errors import CancelledError, ProviderUnavailableError, WorkerError
+from xakustudio.core.model_registry import clear_cuda_cache, list_loaded_models, unload_models
 from xakustudio.providers import build_default_registry
 from xakustudio.worker.protocol import (
     INTERNAL_ERROR,
@@ -87,21 +88,129 @@ def _lazy_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]
 
 
 def _lazy_tts_synthesize(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
-    from xakustudio.voices.edge_tts_provider import handle_tts_synthesize
+    from xakustudio.voices.router import handle_routed_tts_synthesize
 
-    return handle_tts_synthesize(payload, ctx)
+    return handle_routed_tts_synthesize(payload, ctx)
 
 
-def _lazy_tts_list_voices(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
-    from xakustudio.voices.edge_tts_provider import handle_list_voices
+def _lazy_tts_list_voices(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.router import list_all_tts_voices
 
-    return handle_list_voices(payload, ctx)
+    return {"voices": list_all_tts_voices()}
+
+
+def _lazy_inspect_reference(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.reference_inspector import handle_inspect_reference
+
+    return handle_inspect_reference(payload, ctx)
+
+
+def _lazy_prepare_reference(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.reference_inspector import handle_prepare_reference
+
+    return handle_prepare_reference(payload, ctx)
+
+
+def _lazy_install_voxpocket(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import install_voxpocket_model
+
+    return install_voxpocket_model(payload, ctx)
+
+
+def _lazy_voxpocket_status(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import handle_voxpocket_status
+
+    return handle_voxpocket_status(payload, ctx)
+
+
+def _lazy_voxpocket_load(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import handle_voxpocket_load
+
+    return handle_voxpocket_load(payload, ctx)
+
+
+def _lazy_voxpocket_remove(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import remove_voxpocket_model
+
+    return remove_voxpocket_model(payload, ctx)
 
 
 def _lazy_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
     from xakustudio.separation.hdemucs_provider import handle_audio_separate
 
     return handle_audio_separate(payload, ctx)
+
+
+def _lazy_emotion_analyze(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.emotion_provider import handle_emotion_analyze
+
+    return handle_emotion_analyze(payload, ctx)
+
+
+def _lazy_emotion_list_styles(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.emotion_provider import handle_emotion_list_styles
+
+    return handle_emotion_list_styles()
+
+
+def _lazy_install_local_nmt(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.translation.local_nmt_provider import handle_install_local_nmt
+
+    return handle_install_local_nmt(payload, ctx)
+
+
+def _lazy_local_nmt_status(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.translation.local_nmt_provider import local_nmt_status
+
+    return local_nmt_status()
+
+
+def _lazy_remove_local_nmt(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.translation.local_nmt_provider import handle_remove_local_nmt
+
+    return handle_remove_local_nmt(payload, ctx)
+
+
+def _lazy_ocr_detect_subtitles(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.ocr.rapidocr_provider import handle_ocr_detect_subtitles
+
+    return handle_ocr_detect_subtitles(payload, ctx)
+
+
+def _lazy_ocr_preview_mask(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.ocr.rapidocr_provider import handle_preview_mask
+
+    return handle_preview_mask(payload, ctx)
+
+
+def _lazy_detect_scenes(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.vision.scene_provider import handle_detect_scenes
+
+    return handle_detect_scenes(payload, ctx)
+
+
+def _lazy_cluster_visual_characters(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.vision.visual_character_provider import handle_cluster_visual_characters
+
+    return handle_cluster_visual_characters(payload, ctx)
+
+
+def _lazy_lipsync_check(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.lipsync.lipsync_provider import probe_lipsync_compatibility
+
+    return probe_lipsync_compatibility()
+
+
+def _lazy_lipsync_apply(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.lipsync.lipsync_provider import handle_lipsync_apply
+
+    return handle_lipsync_apply(payload, ctx)
+
+
+def _lazy_vc_convert(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.vc_provider import handle_vc_convert
+
+    return handle_vc_convert(payload, ctx)
 
 
 class WorkerServer:
@@ -131,6 +240,24 @@ class WorkerServer:
             "translation.run": _lazy_translate,
             "tts.synthesize": _lazy_tts_synthesize,
             "tts.list_voices": _lazy_tts_list_voices,
+            "voice.inspect_reference": _lazy_inspect_reference,
+            "voice.prepare_reference": _lazy_prepare_reference,
+            "model.install_voxpocket": _lazy_install_voxpocket,
+            "model.voxpocket_status": _lazy_voxpocket_status,
+            "model.voxpocket_load": _lazy_voxpocket_load,
+            "model.voxpocket_remove": _lazy_voxpocket_remove,
+            "model.install_local_nmt": _lazy_install_local_nmt,
+            "model.local_nmt_status": _lazy_local_nmt_status,
+            "model.remove_local_nmt": _lazy_remove_local_nmt,
+            "emotion.analyze": _lazy_emotion_analyze,
+            "emotion.list_styles": _lazy_emotion_list_styles,
+            "ocr.detect_subtitles": _lazy_ocr_detect_subtitles,
+            "ocr.preview_mask": _lazy_ocr_preview_mask,
+            "vision.detect_scenes": _lazy_detect_scenes,
+            "vision.cluster_characters": _lazy_cluster_visual_characters,
+            "lipsync.check_compatibility": _lazy_lipsync_check,
+            "lipsync.apply": _lazy_lipsync_apply,
+            "vc.convert": _lazy_vc_convert,
             "audio.separate": _lazy_audio_separate,
         }
 
@@ -228,7 +355,7 @@ class WorkerServer:
                 "pid": os.getpid(),
                 "uptime_seconds": round(time.monotonic() - self._started_at, 3),
                 "active_tasks": active_ids,
-                "loaded_models": sorted(self._loaded_models),
+                "loaded_models": list_loaded_models(),
             },
         )
 
@@ -325,32 +452,24 @@ class WorkerServer:
 
     def _handle_model_unload(self, req_id: Any, params: dict[str, Any]) -> None:
         model_id = params.get("model_id")
-        if isinstance(model_id, str) and model_id:
-            self._loaded_models.discard(model_id)
-        else:
-            self._loaded_models.clear()
+        target = model_id if isinstance(model_id, str) and model_id.strip() else None
+        if target is None:
+            # Also invoke legacy unload_all hooks for safety
+            from xakustudio.diarization.pyannote_provider import unload_all as unload_diar
+            from xakustudio.separation.hdemucs_provider import unload_all as unload_sep
+            from xakustudio.transcription.whisper_provider import unload_all as unload_stt
+            from xakustudio.voices.voxpocket_provider import unload_all as unload_vp
 
-        from xakustudio.diarization.pyannote_provider import unload_all as unload_diar
-        from xakustudio.separation.hdemucs_provider import unload_all as unload_sep
-        from xakustudio.transcription.whisper_provider import unload_all as unload_stt
+            unload_stt()
+            unload_diar()
+            unload_sep()
+            unload_vp()
 
-        unload_stt()
-        unload_diar()
-        unload_sep()
-
-        cuda_cleared = False
-        try:
-            import torch  # type: ignore[import-not-found]
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                cuda_cleared = True
-        except ImportError:
-            pass
-
+        remaining = unload_models(target)
+        cuda_cleared = clear_cuda_cache()
         self._transport.send_result(
             req_id,
-            {"unloaded": True, "cuda_cache_cleared": cuda_cleared, "loaded_models": sorted(self._loaded_models)},
+            {"unloaded": True, "cuda_cache_cleared": cuda_cleared, "loaded_models": remaining},
         )
 
     def _cancel_all_active_tasks(self) -> None:

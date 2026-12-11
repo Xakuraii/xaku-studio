@@ -94,11 +94,118 @@ def classify_voice_presentation(
     confidence = round(confidence, 3)
     if confidence < 0.35:
         return "uncertain", confidence
+    label_est = "uncertain"
     if median_f0 <= 150.0:
-        return "masculine", confidence
-    if median_f0 >= 185.0:
-        return "feminine", confidence
-    return "uncertain", confidence
+        label_est = "masculine"
+    elif median_f0 >= 185.0:
+        label_est = "feminine"
+    return label_est, confidence
+
+
+def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute bounded [-1, 1] cosine similarity between two equal-length embeddings."""
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    a = np.asarray(vec_a, dtype=np.float32)
+    b = np.asarray(vec_b, dtype=np.float32)
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom <= 1e-12:
+        return 0.0
+    return round(float(np.clip(np.dot(a, b) / denom, -1.0, 1.0)), 4)
+
+
+def compute_speaker_embedding(samples: np.ndarray, sr: int) -> list[float] | None:
+    """Compute a deterministic 32-dim L2-normalized spectral + pitch acoustic embedding.
+
+    Intended solely for local cross-episode speaker matching suggestions (requires confirmation).
+    """
+    if sr <= 0 or len(samples) < max(256, int(0.4 * sr)):
+        return None
+    frame_len = max(256, min(2048, round(0.032 * sr)))
+    hop = max(64, frame_len // 2)
+    if len(samples) < frame_len:
+        return None
+
+    win = np.hanning(frame_len).astype(np.float32)
+    freqs = np.fft.rfftfreq(frame_len, d=1.0 / sr)
+    edges = np.geomspace(80.0, min(7600.0, sr * 0.48), 25)
+    band_masks = [(freqs >= edges[i]) & (freqs < edges[i + 1]) for i in range(24)]
+
+    band_frames: list[np.ndarray] = []
+    centroids: list[float] = []
+    zcrs: list[float] = []
+    for start in range(0, len(samples) - frame_len + 1, hop):
+        frame = samples[start : start + frame_len]
+        rms = float(np.sqrt(np.mean(frame * frame)))
+        if rms < 0.008:
+            continue
+        spec = np.abs(np.fft.rfft(frame * win)) + 1e-9
+        log_bands = np.array(
+            [
+                float(np.log10(np.mean(spec[mask]) + 1e-6)) if np.any(mask) else -6.0
+                for mask in band_masks
+            ],
+            dtype=np.float32,
+        )
+        band_frames.append(log_bands)
+        centroid = float(np.sum(freqs * spec) / np.sum(spec))
+        centroids.append(centroid / max(1.0, sr * 0.5))
+        signs = np.signbit(frame)
+        zcrs.append(float(np.mean(signs[1:] != signs[:-1])))
+
+    if len(band_frames) < 4:
+        return None
+
+    mat = np.vstack(band_frames)
+    mean_bands = np.mean(mat, axis=0)
+    median_f0, iqr_f0, _ = summarize_speaker_pitch(samples[: min(len(samples), sr * 30)], sr)
+    extra = np.array(
+        [
+            float(np.mean(centroids)),
+            float(np.std(centroids)),
+            float(np.mean(zcrs)),
+            float(np.std(zcrs)),
+            (median_f0 or 165.0) / 400.0,
+            (iqr_f0 or 20.0) / 150.0,
+            float(np.mean(np.std(mat, axis=0))),
+            float(np.mean(np.diff(mat, axis=0) ** 2)) if len(mat) > 1 else 0.0,
+        ],
+        dtype=np.float32,
+    )
+    vec = np.concatenate([mean_bands, extra])
+    norm = float(np.linalg.norm(vec))
+    if norm <= 1e-9:
+        return None
+    vec = vec / norm
+    return [round(float(v), 5) for v in vec.tolist()]
+
+
+def estimate_speaking_rate(samples: np.ndarray, sr: int) -> float | None:
+    """Estimate syllables/sec from syllable-band amplitude envelope peaks in voiced spans."""
+    if sr <= 0 or len(samples) < int(0.8 * sr):
+        return None
+    hop = max(1, round(0.02 * sr))
+    env = np.array(
+        [
+            float(np.sqrt(np.mean(samples[i : i + hop] ** 2)))
+            for i in range(0, len(samples) - hop + 1, hop)
+        ],
+        dtype=np.float32,
+    )
+    if len(env) < 15:
+        return None
+    active_thresh = max(0.008, float(np.max(env)) * 0.12)
+    voiced_secs = float(np.sum(env > active_thresh)) * 0.02
+    if voiced_secs < 0.8:
+        return None
+    # Count local energy peaks spaced at least 120ms apart
+    peaks = 0
+    last_peak = -10
+    for i in range(1, len(env) - 1):
+        if env[i] > active_thresh and env[i] >= env[i - 1] and env[i] > env[i + 1] and i - last_peak >= 6:
+            peaks += 1
+            last_peak = i
+    return round(float(peaks) / voiced_secs, 2)
 
 
 def handle_voice_analyze(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
@@ -120,8 +227,8 @@ def handle_voice_analyze(payload: dict[str, Any], ctx: TaskContext) -> dict[str,
 
     doc = {
         "speakers": speakers_out,
-        "method": "autocorrelation-v1",
-        "note": "Estimated voice presentation, not gender identity",
+        "method": "autocorrelation-spectral-v2",
+        "note": "Estimated vocal presentation and acoustic similarity only, not verified personal identity or gender",
     }
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -170,9 +277,14 @@ def _analyze_speakers(
                 frames = read_mono_frames(wav, count)
                 joined[offset : offset + len(frames)] = frames
                 offset += len(frames)
-            median_f0, iqr_f0, voiced_sec = summarize_speaker_pitch(joined[:offset], sr)
+            chunk = joined[:offset]
+            median_f0, iqr_f0, voiced_sec = summarize_speaker_pitch(chunk, sr)
+            embedding = compute_speaker_embedding(chunk, sr)
+            speaking_rate = estimate_speaking_rate(chunk, sr)
         else:
             median_f0, iqr_f0, voiced_sec = None, None, 0.0
+            embedding = None
+            speaking_rate = None
 
         label_est, conf = classify_voice_presentation(median_f0, voiced_sec)
         speakers_out[label] = {
@@ -181,7 +293,9 @@ def _analyze_speakers(
             "voiced_seconds": voiced_sec,
             "voice_presentation": label_est,
             "confidence": conf,
+            "speaking_rate_sps": speaking_rate,
+            "embedding": embedding,
         }
-        ctx.emit_progress(((idx + 1) / len(labels)) * 100.0, "analyzing_voice", f"Analyzed {label}")
+        ctx.emit_progress(((idx + 1) / max(1, len(labels))) * 100.0, "analyzing_voice", f"Analyzed {label}")
 
     return speakers_out

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from xakustudio.core.audio import load_wav_mono_float32
 from xakustudio.core.errors import MissingCredentialError, OutOfMemoryError, TaskExecutionError
+from xakustudio.core.model_registry import register_loaded_model, unregister_loaded_model
 
 if TYPE_CHECKING:
     from xakustudio.worker.server import TaskContext
@@ -21,7 +22,10 @@ _PIPELINE_CACHE: dict[str, Any] = {}
 def unload_all() -> None:
     """Release cached diarization pipelines and clear CUDA cache."""
     with _LOCK:
+        keys = list(_PIPELINE_CACHE.keys())
         _PIPELINE_CACHE.clear()
+    for key in keys:
+        unregister_loaded_model(f"pyannote:{key}")
     gc.collect()
     try:
         import torch
@@ -56,37 +60,46 @@ def handle_diarize(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
 
     model_id = str(payload.get("model_id") or "pyannote/speaker-diarization-community-1")
     requested_device = str(payload.get("device") or "auto").lower()
+    unload_after = bool(payload.get("unload_after", True))
 
     import torch
     from pyannote.audio import Pipeline
 
-    pipeline = None
     try:
         ctx.emit_progress(5.0, "loading_model", f"Loading {model_id}")
         ctx.check_cancelled()
 
-        try:
-            pipeline = Pipeline.from_pretrained(model_id, token=hf_token)
-        except TypeError:
-            pipeline = Pipeline.from_pretrained(model_id, use_auth_token=hf_token)
-        except Exception as exc:
-            if _is_auth_or_gated_error(exc):
+        with _LOCK:
+            pipeline = _PIPELINE_CACHE.get(model_id)
+
+        if pipeline is None:
+            try:
+                pipeline = Pipeline.from_pretrained(model_id, token=hf_token)
+            except TypeError:
+                pipeline = Pipeline.from_pretrained(model_id, use_auth_token=hf_token)
+            except Exception as exc:
+                if _is_auth_or_gated_error(exc):
+                    raise MissingCredentialError(
+                        "pyannote-diarization",
+                        f"HF_TOKEN (accept terms at https://huggingface.co/{model_id})",
+                    ) from exc
+                raise TaskExecutionError(f"Failed to load diarization pipeline: {exc}") from exc
+
+            if pipeline is None:
                 raise MissingCredentialError(
                     "pyannote-diarization",
                     f"HF_TOKEN (accept terms at https://huggingface.co/{model_id})",
-                ) from exc
-            raise TaskExecutionError(f"Failed to load diarization pipeline: {exc}") from exc
-
-        if pipeline is None:
-            raise MissingCredentialError(
-                "pyannote-diarization",
-                f"HF_TOKEN (accept terms at https://huggingface.co/{model_id})",
-            )
+                )
+            with _LOCK:
+                _PIPELINE_CACHE[model_id] = pipeline
+            register_loaded_model(f"pyannote:{model_id}", unload_all)
 
         use_cuda = requested_device != "cpu" and torch.cuda.is_available()
         actual_device = "cuda" if use_cuda else "cpu"
         if use_cuda:
             pipeline.to(torch.device("cuda"))
+        else:
+            pipeline.to(torch.device("cpu"))
 
         samples, sr = load_wav_mono_float32(audio_path)
         audio_input = {
@@ -117,8 +130,17 @@ def handle_diarize(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
             out = pipeline(audio_input, **kwargs)
         except RuntimeError as exc:
             if "out of memory" in str(exc).lower():
-                raise OutOfMemoryError(f"GPU out of memory during diarization: {exc}") from exc
-            raise
+                if requested_device == "auto" and actual_device == "cuda":
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    actual_device = "cpu"
+                    pipeline.to(torch.device("cpu"))
+                    ctx.emit_progress(10.0, "fallback_cpu", "GPU out of memory; retrying diarization on CPU")
+                    out = pipeline(audio_input, **kwargs)
+                else:
+                    raise OutOfMemoryError(f"GPU out of memory during diarization: {exc}") from exc
+            else:
+                raise
 
         ann = (
             getattr(out, "exclusive_speaker_diarization", None)
@@ -158,5 +180,5 @@ def handle_diarize(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
             "device": actual_device,
         }
     finally:
-        del pipeline
-        unload_all()
+        if unload_after:
+            unload_all()
