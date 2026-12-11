@@ -171,6 +171,48 @@ def _lazy_remove_local_nmt(payload: dict[str, Any], ctx: TaskContext) -> dict[st
     return handle_remove_local_nmt(payload, ctx)
 
 
+def _lazy_ocr_detect_subtitles(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.ocr.rapidocr_provider import handle_ocr_detect_subtitles
+
+    return handle_ocr_detect_subtitles(payload, ctx)
+
+
+def _lazy_ocr_preview_mask(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.ocr.rapidocr_provider import handle_preview_mask
+
+    return handle_preview_mask(payload, ctx)
+
+
+def _lazy_detect_scenes(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.vision.scene_provider import handle_detect_scenes
+
+    return handle_detect_scenes(payload, ctx)
+
+
+def _lazy_cluster_visual_characters(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.vision.visual_character_provider import handle_cluster_visual_characters
+
+    return handle_cluster_visual_characters(payload, ctx)
+
+
+def _lazy_lipsync_check(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.lipsync.lipsync_provider import probe_lipsync_compatibility
+
+    return probe_lipsync_compatibility()
+
+
+def _lazy_lipsync_apply(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.lipsync.lipsync_provider import handle_lipsync_apply
+
+    return handle_lipsync_apply(payload, ctx)
+
+
+def _lazy_vc_convert(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.vc_provider import handle_vc_convert
+
+    return handle_vc_convert(payload, ctx)
+
+
 class WorkerServer:
     """Reads NDJSON JSON-RPC requests from stdin and dispatches handlers."""
 
@@ -209,6 +251,13 @@ class WorkerServer:
             "model.remove_local_nmt": _lazy_remove_local_nmt,
             "emotion.analyze": _lazy_emotion_analyze,
             "emotion.list_styles": _lazy_emotion_list_styles,
+            "ocr.detect_subtitles": _lazy_ocr_detect_subtitles,
+            "ocr.preview_mask": _lazy_ocr_preview_mask,
+            "vision.detect_scenes": _lazy_detect_scenes,
+            "vision.cluster_characters": _lazy_cluster_visual_characters,
+            "lipsync.check_compatibility": _lazy_lipsync_check,
+            "lipsync.apply": _lazy_lipsync_apply,
+            "vc.convert": _lazy_vc_convert,
             "audio.separate": _lazy_audio_separate,
         }
 

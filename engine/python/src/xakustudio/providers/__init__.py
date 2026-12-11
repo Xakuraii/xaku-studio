@@ -210,6 +210,90 @@ def build_default_registry() -> ProviderRegistry:
             unavailable_reason=None if torchaudio_ok else "torchaudio package not installed",
         )
     )
+    rapidocr_ok = importlib.util.find_spec("rapidocr_onnxruntime") is not None
+    cv2_ok = importlib.util.find_spec("cv2") is not None
+
+    from xakustudio.lipsync.lipsync_provider import probe_lipsync_compatibility
+
+    lipsync_compat = probe_lipsync_compatibility(lightweight=True)
+    registry.register(
+        ProviderMetadata(
+            provider_id="rapidocr-onnxruntime",
+            name="RapidOCR Subtitle Detector & Telea Inpaint",
+            version="1.4.4",
+            capability="ocr",
+            supported_languages=["zh", "en", "multilingual"],
+            supported_features=["region_tracking", "mask_preview", "experimental_inpaint"],
+            required_hardware="CPU / ONNX Runtime",
+            is_local=True,
+            requires_credential=False,
+            license="Apache-2.0",
+            available=bool(rapidocr_ok and cv2_ok),
+            unavailable_reason=None if (rapidocr_ok and cv2_ok) else "rapidocr-onnxruntime or opencv not installed",
+        )
+    )
+    registry.register(
+        ProviderMetadata(
+            provider_id="opencv-scene-detect",
+            name="OpenCV Histogram Scene Boundary Detector",
+            version="5.1.0",
+            capability="scene_detection",
+            supported_languages=["video"],
+            supported_features=["histogram_cuts", "thumbnails"],
+            required_hardware="CPU",
+            is_local=True,
+            requires_credential=False,
+            license="Apache-2.0",
+            available=cv2_ok,
+        )
+    )
+    registry.register(
+        ProviderMetadata(
+            provider_id="opencv-visual-characters",
+            name="OpenCV Haar Visual Character Clustering",
+            version="5.1.0",
+            capability="visual_character",
+            supported_languages=["video"],
+            supported_features=["optional_face_clustering", "manual_confirmation"],
+            required_hardware="CPU",
+            is_local=True,
+            requires_credential=False,
+            license="Apache-2.0",
+            available=cv2_ok,
+        )
+    )
+    registry.register(
+        ProviderMetadata(
+            provider_id="wav2lip-onnx",
+            name="Wav2Lip ONNX Lip Synchronization (Optional)",
+            version="1.0",
+            capability="lip_sync",
+            supported_languages=["multilingual"],
+            supported_features=["character_gated_lipsync"],
+            required_hardware="GPU (ONNX Runtime) or CPU",
+            is_local=True,
+            requires_credential=False,
+            license=str(lipsync_compat.get("license") or "Research"),
+            available=bool(lipsync_compat.get("available")),
+            unavailable_reason=lipsync_compat.get("unavailable_reason"),
+            extra=lipsync_compat,
+        )
+    )
+    registry.register(
+        ProviderMetadata(
+            provider_id="spectral-formant-vc",
+            name="Local Pitch & Formant Voice Conversion",
+            version="1.0",
+            capability="voice_conversion",
+            supported_languages=["multilingual"],
+            supported_features=["pitch_shift", "formant_warp", "reference_f0_match"],
+            required_hardware="CPU",
+            is_local=True,
+            requires_credential=False,
+            license="MIT",
+            available=True,
+        )
+    )
     return registry
 
 
