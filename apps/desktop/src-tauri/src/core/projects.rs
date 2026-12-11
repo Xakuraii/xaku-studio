@@ -635,6 +635,19 @@ impl ProjectManager {
             metadata_json,
             created_at: chrono_utc_now_approx(),
         };
+
+        let ep = EpisodeRecord {
+            id: ep_id.clone(),
+            project_id: project.id.clone(),
+            episode_number: next_num,
+            title: ep_title,
+            source_asset_id: Some(source_asset_id),
+            status: "imported".to_string(),
+            settings_json: "{}".to_string(),
+            created_at: chrono_utc_now_approx(),
+            updated_at: chrono_utc_now_approx(),
+        };
+        self.db.insert_episode(&ep).await?;
         self.db.upsert_media_asset(&src_asset).await?;
         self.preview_server
             .register_asset(&src_asset.id, dest_source.clone())
@@ -684,19 +697,6 @@ impl ProjectManager {
             self.preview_server.register_asset(&ai_id, ai_wav).await;
             self.preview_server.register_asset(&mix_id, mix_wav).await;
         }
-
-        let ep = EpisodeRecord {
-            id: ep_id.clone(),
-            project_id: project.id,
-            episode_number: next_num,
-            title: ep_title,
-            source_asset_id: Some(source_asset_id),
-            status: "imported".to_string(),
-            settings_json: "{}".to_string(),
-            created_at: chrono_utc_now_approx(),
-            updated_at: chrono_utc_now_approx(),
-        };
-        self.db.insert_episode(&ep).await?;
         Ok(ep)
     }
 

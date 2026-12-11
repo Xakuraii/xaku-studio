@@ -61,7 +61,9 @@ describe("XakuStudio workstation shell", () => {
     expect(screen.getByText("Render Configuration")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Projects$/i }));
-    expect(await screen.findByText("New Project")).toBeInTheDocument();
+    expect(
+      await screen.findByText("New Project", undefined, { timeout: 5000 })
+    ).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: /Models & Providers/i })

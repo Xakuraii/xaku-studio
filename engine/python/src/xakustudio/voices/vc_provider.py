@@ -66,7 +66,7 @@ def convert_voice_timbre(
     # Mild formant brightness tilt when target voice is brighter/deeper
     if abs(formant_factor - 1.0) >= 0.03:
         spec = np.fft.rfft(out)
-        freqs = np.fft.rfftfreq(len(out), d=1.0 / sr)
+        freqs = np.maximum(np.fft.rfftfreq(len(out), d=1.0 / sr), 20.0)
         tilt = np.clip((freqs / max(1.0, sr * 0.25)) ** (formant_factor - 1.0), 0.55, 1.65)
         out = np.fft.irfft(spec * tilt, n=len(out)).astype(np.float32)
 

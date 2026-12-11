@@ -12,7 +12,9 @@ import numpy as np
 from xakustudio.core.audio import read_mono_frames
 from xakustudio.core.errors import TaskExecutionError
 from xakustudio.voices.analysis import summarize_speaker_pitch
-from xakustudio.voices.voxpocket_provider import VOXPOCKET_STYLES
+from xakustudio.voices.voxpocket_provider import VOXPOCKET_EMOTION_STYLES
+
+VOXPOCKET_STYLES: tuple[str, ...] = tuple(k.title() for k in VOXPOCKET_EMOTION_STYLES)
 
 if TYPE_CHECKING:
     from xakustudio.worker.server import TaskContext
