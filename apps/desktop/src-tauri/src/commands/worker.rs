@@ -82,3 +82,11 @@ pub async fn cancel_worker_task(
         .and_then(|v| v.as_bool())
         .unwrap_or(false))
 }
+
+#[tauri::command]
+pub async fn unload_worker_models(
+    worker: State<'_, Arc<WorkerManager>>,
+    model_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    worker.unload_models(model_id.as_deref()).await
+}

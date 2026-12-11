@@ -117,8 +117,9 @@ pub fn run() {
                             let _ = app_handle_dl.emit("download:updated", dl);
                         }),
                     );
+                    let _ = download_mgr.recover_interrupted().await;
 
-                    let task_scheduler = TaskScheduler::start(
+                    let task_scheduler = TaskScheduler::new(
                         db.clone(),
                         worker_for_sched,
                         sys_res.gpu_heavy_slots,
@@ -185,6 +186,7 @@ pub fn run() {
                 preview_server,
             );
             tauri::async_runtime::block_on(pipeline_svc.register_handlers());
+            task_scheduler.start_dispatching();
             let pm_init = Arc::clone(&project_manager);
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = pm_init.register_existing_assets().await {
@@ -206,6 +208,7 @@ pub fn run() {
                 if let Err(err) = worker.start().await {
                     error!("Initial Python worker startup failed: {err}");
                 }
+                worker.start_health_supervisor();
             });
 
             Ok(())
@@ -216,6 +219,7 @@ pub fn run() {
             commands::worker::restart_worker,
             commands::worker::run_worker_self_test,
             commands::worker::cancel_worker_task,
+            commands::worker::unload_worker_models,
             commands::projects::get_default_projects_dir,
             commands::projects::get_media_engine_status,
             commands::projects::list_projects,
@@ -225,6 +229,19 @@ pub fn run() {
             commands::projects::rename_project,
             commands::projects::delete_project,
             commands::projects::import_project_media,
+            commands::projects::archive_project,
+            commands::projects::duplicate_project,
+            commands::projects::backup_project,
+            commands::projects::restore_project_backup,
+            commands::projects::create_project_snapshot,
+            commands::projects::list_project_snapshots,
+            commands::projects::restore_project_snapshot,
+            commands::projects::check_missing_assets,
+            commands::projects::relink_missing_asset,
+            commands::projects::list_project_episodes,
+            commands::projects::import_episode_media,
+            commands::projects::reorder_project_episodes,
+            commands::projects::delete_project_episode,
             commands::scheduler::get_system_resources,
             commands::scheduler::list_providers_status,
             commands::scheduler::set_provider_credential,

@@ -60,7 +60,8 @@ pub async fn inspect_media(path: &Path) -> Result<MediaInspection, String> {
     }
 
     let mut cmd = tokio::process::Command::new("ffprobe");
-    cmd.arg("-v")
+    cmd.kill_on_drop(true)
+        .arg("-v")
         .arg("quiet")
         .arg("-print_format")
         .arg("json")

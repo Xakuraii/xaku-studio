@@ -81,7 +81,8 @@ pub struct AudioQaMetrics {
 
 async fn run_command_capture(bin: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.args(args)
+    cmd.kill_on_drop(true)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -104,7 +105,21 @@ async fn run_command_capture(bin: &str, args: &[&str]) -> Result<String, String>
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+static MEDIA_ENGINE_CACHE: std::sync::OnceLock<tokio::sync::RwLock<Option<MediaEngineStatus>>> =
+    std::sync::OnceLock::new();
+
+fn engine_cache() -> &'static tokio::sync::RwLock<Option<MediaEngineStatus>> {
+    MEDIA_ENGINE_CACHE.get_or_init(|| tokio::sync::RwLock::new(None))
+}
+
 pub async fn probe_media_engine() -> MediaEngineStatus {
+    if let Some(cached) = engine_cache().read().await.clone() {
+        return cached;
+    }
+    refresh_media_engine_probe().await
+}
+
+pub async fn refresh_media_engine_probe() -> MediaEngineStatus {
     let ffmpeg_ver = run_command_capture("ffmpeg", &["-version"]).await;
     let ffprobe_ver = run_command_capture("ffprobe", &["-version"]).await;
 
@@ -127,7 +142,7 @@ pub async fn probe_media_engine() -> MediaEngineStatus {
         _ => None,
     };
 
-    MediaEngineStatus {
+    let status = MediaEngineStatus {
         ffmpeg_available: ffmpeg_ver.is_ok(),
         ffprobe_available: ffprobe_ver.is_ok(),
         ffmpeg_version,
@@ -136,7 +151,9 @@ pub async fn probe_media_engine() -> MediaEngineStatus {
         has_libass: filters.contains(" ass ") || filters.contains(" subtitles "),
         has_rubberband: filters.contains(" rubberband "),
         error,
-    }
+    };
+    *engine_cache().write().await = Some(status.clone());
+    status
 }
 
 pub async fn extract_audio_wav(
@@ -152,7 +169,8 @@ pub async fn extract_audio_wav(
     }
 
     let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.arg("-v")
+    cmd.kill_on_drop(true)
+        .arg("-v")
         .arg("error")
         .arg("-y")
         .arg("-i")
@@ -192,7 +210,7 @@ pub async fn extract_audio_wav(
     Ok(())
 }
 
-/// Compute normalized amplitude peaks (0.0..=1.0) from a 16-bit PCM WAV file.
+/// Compute normalized amplitude peaks (0.0..=1.0) from a PCM or IEEE-float WAV file.
 pub fn compute_wav_waveform_peaks(wav_path: &Path, bucket_count: usize) -> Result<Vec<f32>, String> {
     let file = std::fs::File::open(wav_path)
         .map_err(|e| format!("Failed to open WAV for waveform ({}): {e}", wav_path.display()))?;
@@ -203,12 +221,34 @@ pub fn compute_wav_waveform_peaks(wav_path: &Path, bucket_count: usize) -> Resul
         return Err("Invalid RIFF/WAVE header".to_string());
     }
 
+    let mut audio_format: u16 = 1;
+    let mut channels: u16 = 1;
+    let mut bits_per_sample: u16 = 16;
+
     let mut offset = 12_u64;
     let data_bytes = loop {
         let mut chunk = [0; 8];
         reader.read_exact(&mut chunk).map_err(|_| "WAV file has no data chunk")?;
         offset += 8;
         let size = u32::from_le_bytes(chunk[4..].try_into().unwrap()) as u64;
+        if &chunk[..4] == b"fmt " {
+            let fmt_len = size.min(64) as usize;
+            let mut fmt_buf = vec![0u8; fmt_len];
+            reader
+                .read_exact(&mut fmt_buf)
+                .map_err(|e| format!("Failed to read WAV fmt chunk: {e}"))?;
+            if fmt_len >= 16 {
+                audio_format = u16::from_le_bytes([fmt_buf[0], fmt_buf[1]]);
+                channels = u16::from_le_bytes([fmt_buf[2], fmt_buf[3]]).max(1);
+                bits_per_sample = u16::from_le_bytes([fmt_buf[14], fmt_buf[15]]).max(8);
+            }
+            let remaining = (size + (size % 2)).saturating_sub(fmt_len as u64);
+            offset += size + (size % 2);
+            if remaining > 0 {
+                reader.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            }
+            continue;
+        }
         if &chunk[..4] == b"data" {
             break size.min(file_len.saturating_sub(offset));
         }
@@ -216,37 +256,66 @@ pub fn compute_wav_waveform_peaks(wav_path: &Path, bucket_count: usize) -> Resul
         reader.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
     };
 
-    let total_samples = (data_bytes / 2) as usize;
-    if total_samples == 0 || bucket_count == 0 {
+    let bytes_per_sample = (bits_per_sample / 8).max(1) as usize;
+    let frame_bytes = bytes_per_sample * (channels as usize);
+    let total_frames = (data_bytes as usize) / frame_bytes;
+    if total_frames == 0 || bucket_count == 0 {
         return Ok(vec![0.0; bucket_count]);
     }
 
-    let buckets = bucket_count.min(total_samples);
-    let samples_per_bucket = total_samples as f64 / buckets as f64;
+    let buckets = bucket_count.min(total_frames);
+    let frames_per_bucket = total_frames as f64 / buckets as f64;
     let mut peaks = Vec::with_capacity(buckets);
-    let mut buffer = [0; 32 * 1024];
-    let mut consumed = 0;
-    let mut last_sample = 0;
+    let max_frames_per_buf = (32 * 1024) / frame_bytes.max(1);
+    let mut buffer = vec![0u8; max_frames_per_buf.max(1) * frame_bytes];
+    let mut consumed = 0usize;
+    let mut last_frame_amp = 0.0_f32;
+
+    let decode_sample = |bytes: &[u8]| -> f32 {
+        match (audio_format, bits_per_sample) {
+            (3, 32) if bytes.len() >= 4 => {
+                f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).abs().min(1.0)
+            }
+            (_, 16) if bytes.len() >= 2 => {
+                (f32::from(i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs())) / 32768.0
+            }
+            (_, 24) if bytes.len() >= 3 => {
+                let raw = ((bytes[2] as i32) << 24 | (bytes[1] as i32) << 16 | (bytes[0] as i32) << 8) >> 8;
+                (raw.unsigned_abs() as f32) / 8_388_608.0
+            }
+            (_, 32) if bytes.len() >= 4 => {
+                (i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).unsigned_abs() as f32)
+                    / 2_147_483_648.0
+            }
+            _ => 0.0,
+        }
+    };
 
     for b in 0..buckets {
-        let start_idx = ((b as f64) * samples_per_bucket).floor() as usize;
-        let end_idx = (((b + 1) as f64) * samples_per_bucket)
+        let start_idx = ((b as f64) * frames_per_bucket).floor() as usize;
+        let end_idx = (((b + 1) as f64) * frames_per_bucket)
             .ceil()
-            .min(total_samples as f64) as usize;
+            .min(total_frames as f64) as usize;
 
-        // Fractional bucket boundaries share one sample with the preceding bucket.
-        let mut peak = if start_idx < consumed { last_sample } else { 0 };
+        let mut peak = if start_idx < consumed { last_frame_amp } else { 0.0_f32 };
         while consumed < end_idx {
-            let count = (end_idx - consumed).min(buffer.len() / 2);
-            let block = &mut buffer[..2 * count];
-            reader.read_exact(block).map_err(|e| format!("Failed to read waveform samples: {e}"))?;
-            for sample in block.chunks_exact(2) {
-                last_sample = i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs();
-                peak = peak.max(last_sample);
+            let count = (end_idx - consumed).min(max_frames_per_buf.max(1));
+            let block = &mut buffer[..count * frame_bytes];
+            reader
+                .read_exact(block)
+                .map_err(|e| format!("Failed to read waveform samples: {e}"))?;
+            for frame in block.chunks_exact(frame_bytes) {
+                let mut frame_sum = 0.0_f32;
+                for ch in 0..(channels as usize) {
+                    let s = &frame[ch * bytes_per_sample..(ch + 1) * bytes_per_sample];
+                    frame_sum += decode_sample(s);
+                }
+                last_frame_amp = (frame_sum / channels as f32).min(1.0);
+                peak = peak.max(last_frame_amp);
             }
             consumed += count;
         }
-        peaks.push((f32::from(peak) * (1000.0 / 32768.0)).round() / 1000.0);
+        peaks.push((peak * 1000.0).round() / 1000.0);
     }
 
     Ok(peaks)
@@ -254,7 +323,8 @@ pub fn compute_wav_waveform_peaks(wav_path: &Path, bucket_count: usize) -> Resul
 
 async fn run_ffmpeg_args(args: &[String], context: &str) -> Result<(), String> {
     let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.args(args)
+    cmd.kill_on_drop(true)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -803,7 +873,8 @@ pub async fn probe_audio_qa(media_path: &Path) -> Result<AudioQaMetrics, String>
     }
 
     let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.arg("-hide_banner")
+    cmd.kill_on_drop(true)
+        .arg("-hide_banner")
         .arg("-i")
         .arg(media_path)
         .arg("-vn")
