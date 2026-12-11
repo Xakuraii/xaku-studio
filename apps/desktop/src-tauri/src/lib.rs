@@ -13,12 +13,14 @@ use tauri::{AppHandle, Emitter, Manager};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use core::batch::BatchService;
 use core::characters::CharacterService;
 use core::export::ExportService;
 use core::localization::LocalizationService;
 use core::models::ModelManagerService;
 use core::pipeline::PipelineService;
 use core::projects::ProjectManager;
+use core::settings::SettingsService;
 use core::studio::StudioService;
 use core::transcription::TranscriptionService;
 use core::vision::VisionAndMediaService;
@@ -103,8 +105,17 @@ pub fn run() {
             let worker_for_sched = Arc::clone(&worker);
             let worker_for_loc = Arc::clone(&worker);
             let cache_dir_for_loc = app_data_dir.join("cache");
+            let cache_dir_for_settings = cache_dir_for_loc.clone();
             let models_dir_for_mgr = models_dir.clone();
+            let models_dir_for_settings = models_dir.clone();
             let voices_dir_for_svc = app_data_dir.join("voices");
+            let voices_dir_for_settings = voices_dir_for_svc.clone();
+            let default_projects_dir = app
+                .path()
+                .document_dir()
+                .or_else(|_| app.path().app_data_dir())
+                .unwrap_or_else(|_| app_data_dir.clone())
+                .join("XakuStudioProjects");
 
             let (db, preview_server, sys_res, download_mgr, task_scheduler, transcription_svc, localization_svc) =
                 tauri::async_runtime::block_on(async move {
@@ -210,6 +221,19 @@ pub fn run() {
                 Arc::clone(&studio_svc),
                 preview_server,
             );
+            let batch_svc = BatchService::new(
+                db.clone(),
+                Arc::clone(&project_manager),
+                Arc::clone(&pipeline_svc),
+                default_projects_dir.clone(),
+            );
+            let settings_svc = SettingsService::new(
+                db.clone(),
+                default_projects_dir,
+                models_dir_for_settings,
+                cache_dir_for_settings,
+                voices_dir_for_settings,
+            );
             tauri::async_runtime::block_on(pipeline_svc.register_handlers());
             task_scheduler.start_dispatching();
             let pm_init = Arc::clone(&project_manager);
@@ -231,6 +255,8 @@ pub fn run() {
             app.manage(character_svc);
             app.manage(vision_svc);
             app.manage(pipeline_svc);
+            app.manage(batch_svc);
+            app.manage(settings_svc);
 
             tauri::async_runtime::spawn(async move {
                 info!("Starting persistent Python AI worker");
@@ -391,6 +417,20 @@ pub fn run() {
             commands::voices::list_pronunciation_entries,
             commands::voices::upsert_pronunciation_entry,
             commands::voices::delete_pronunciation_entry,
+            commands::batch::scan_episode_folder,
+            commands::batch::create_batch_from_files,
+            commands::batch::create_batch_from_projects,
+            commands::batch::start_batch_job,
+            commands::batch::pause_batch_job,
+            commands::batch::cancel_batch_job,
+            commands::batch::retry_batch_item,
+            commands::batch::list_batch_jobs,
+            commands::settings::get_app_settings,
+            commands::settings::save_app_settings,
+            commands::settings::get_storage_usage,
+            commands::settings::clear_cache_and_temp,
+            commands::settings::export_settings_and_profiles_backup,
+            commands::settings::import_settings_and_profiles_backup,
         ])
         .build(tauri::generate_context!())
         .expect("error while building XakuStudio Tauri application")
