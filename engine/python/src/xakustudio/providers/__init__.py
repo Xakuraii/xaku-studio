@@ -8,13 +8,64 @@ from xakustudio.providers.base import ProviderMetadata, ProviderRegistry
 
 
 def build_default_registry() -> ProviderRegistry:
-    """Register Stage 4–5 AI providers with live package availability."""
+    """Register AI providers with live package & weight availability."""
     registry = ProviderRegistry()
     fw_ok = importlib.util.find_spec("faster_whisper") is not None
     pyannote_ok = importlib.util.find_spec("pyannote.audio") is not None
     genai_ok = importlib.util.find_spec("google.genai") is not None
     edge_tts_ok = importlib.util.find_spec("edge_tts") is not None
     torchaudio_ok = importlib.util.find_spec("torchaudio") is not None
+    torch_ok = importlib.util.find_spec("torch") is not None
+    transformers_ok = importlib.util.find_spec("transformers") is not None
+
+    from xakustudio.voices.voxpocket_provider import (
+        VOXPOCKET_ATTRIBUTION,
+        VOXPOCKET_LICENSE,
+        VOXPOCKET_REPO_ID,
+        VOXPOCKET_REVISION,
+        verify_voxpocket_installation,
+    )
+
+    vp_status = verify_voxpocket_installation()
+    vp_deps_ok = torch_ok and transformers_ok
+    vp_ok = bool(vp_deps_ok and vp_status.get("installed"))
+    if not vp_deps_ok:
+        vp_reason: str | None = "torch / transformers dependencies not installed"
+    elif not vp_status.get("installed"):
+        vp_reason = f"Model weights not installed ({VOXPOCKET_REPO_ID}@{VOXPOCKET_REVISION[:8]})"
+    else:
+        vp_reason = None
+
+    registry.register(
+        ProviderMetadata(
+            provider_id="voxpocket-v6.3",
+            name="VoxPocket v6.3 (Local Khmer & English TTS / Cloning)",
+            version="6.3",
+            capability="tts",
+            supported_languages=["km", "en", "km-en"],
+            supported_features=[
+                "zero_shot_cloning",
+                "reference_audio_only",
+                "voice_design",
+                "emotional_styles_11",
+                "long_text",
+                "khmer_normalization",
+            ],
+            required_hardware="GPU (4 GB VRAM FP16/FP32) or CPU fallback",
+            is_local=True,
+            requires_credential=True,
+            license=VOXPOCKET_LICENSE,
+            available=vp_ok,
+            unavailable_reason=vp_reason,
+            extra={
+                "repo_id": VOXPOCKET_REPO_ID,
+                "pinned_revision": VOXPOCKET_REVISION,
+                "attribution": VOXPOCKET_ATTRIBUTION,
+                "installed": vp_status.get("installed", False),
+                "local_path": vp_status.get("local_path"),
+            },
+        )
+    )
 
     registry.register(
         ProviderMetadata(
@@ -22,7 +73,7 @@ def build_default_registry() -> ProviderRegistry:
             name="Faster-Whisper (CTranslate2)",
             version="1.2.1",
             capability="stt",
-            supported_languages=["zh", "en", "auto"],
+            supported_languages=["zh", "en", "km", "auto"],
             supported_features=["word_timestamps", "silero_vad"],
             required_hardware="GPU (4 GB VRAM int8_float16) or CPU int8",
             is_local=True,
@@ -55,7 +106,7 @@ def build_default_registry() -> ProviderRegistry:
             version="1.0.0",
             capability="voice_analyze",
             supported_languages=["multilingual"],
-            supported_features=["pitch_estimation", "presentation_estimate"],
+            supported_features=["pitch_estimation", "presentation_estimate", "speaker_embedding"],
             required_hardware="CPU",
             is_local=True,
             requires_credential=False,
@@ -82,10 +133,10 @@ def build_default_registry() -> ProviderRegistry:
     registry.register(
         ProviderMetadata(
             provider_id="edge-neural-tts",
-            name="Neural Khmer TTS (Piseth / Sreymom)",
+            name="Microsoft Edge Neural TTS (Khmer / Chinese / English)",
             version="7.3.1",
             capability="tts",
-            supported_languages=["km", "en"],
+            supported_languages=["km", "en", "zh"],
             supported_features=["rate_control", "pitch_control", "multi_voice"],
             required_hardware="Cloud API",
             is_local=False,
@@ -102,7 +153,7 @@ def build_default_registry() -> ProviderRegistry:
             version="2.9.1",
             capability="audio_separation",
             supported_languages=["multilingual"],
-            supported_features=["vocals_bgm_split", "chunked_4gb_vram"],
+            supported_features=["vocals_bgm_split", "four_stem_split", "chunked_4gb_vram"],
             required_hardware="GPU (4 GB VRAM chunked) or CPU",
             is_local=True,
             requires_credential=False,

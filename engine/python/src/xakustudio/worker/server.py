@@ -88,15 +88,51 @@ def _lazy_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]
 
 
 def _lazy_tts_synthesize(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
-    from xakustudio.voices.edge_tts_provider import handle_tts_synthesize
+    from xakustudio.voices.router import handle_routed_tts_synthesize
 
-    return handle_tts_synthesize(payload, ctx)
+    return handle_routed_tts_synthesize(payload, ctx)
 
 
-def _lazy_tts_list_voices(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
-    from xakustudio.voices.edge_tts_provider import handle_list_voices
+def _lazy_tts_list_voices(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.router import list_all_tts_voices
 
-    return handle_list_voices(payload, ctx)
+    return {"voices": list_all_tts_voices()}
+
+
+def _lazy_inspect_reference(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.reference_inspector import handle_inspect_reference
+
+    return handle_inspect_reference(payload, ctx)
+
+
+def _lazy_prepare_reference(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.reference_inspector import handle_prepare_reference
+
+    return handle_prepare_reference(payload, ctx)
+
+
+def _lazy_install_voxpocket(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import install_voxpocket_model
+
+    return install_voxpocket_model(payload, ctx)
+
+
+def _lazy_voxpocket_status(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import handle_voxpocket_status
+
+    return handle_voxpocket_status(payload, ctx)
+
+
+def _lazy_voxpocket_load(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import handle_voxpocket_load
+
+    return handle_voxpocket_load(payload, ctx)
+
+
+def _lazy_voxpocket_remove(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.voxpocket_provider import remove_voxpocket_model
+
+    return remove_voxpocket_model(payload, ctx)
 
 
 def _lazy_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
@@ -132,6 +168,12 @@ class WorkerServer:
             "translation.run": _lazy_translate,
             "tts.synthesize": _lazy_tts_synthesize,
             "tts.list_voices": _lazy_tts_list_voices,
+            "voice.inspect_reference": _lazy_inspect_reference,
+            "voice.prepare_reference": _lazy_prepare_reference,
+            "model.install_voxpocket": _lazy_install_voxpocket,
+            "model.voxpocket_status": _lazy_voxpocket_status,
+            "model.voxpocket_load": _lazy_voxpocket_load,
+            "model.voxpocket_remove": _lazy_voxpocket_remove,
             "audio.separate": _lazy_audio_separate,
         }
 
@@ -332,10 +374,12 @@ class WorkerServer:
             from xakustudio.diarization.pyannote_provider import unload_all as unload_diar
             from xakustudio.separation.hdemucs_provider import unload_all as unload_sep
             from xakustudio.transcription.whisper_provider import unload_all as unload_stt
+            from xakustudio.voices.voxpocket_provider import unload_all as unload_vp
 
             unload_stt()
             unload_diar()
             unload_sep()
+            unload_vp()
 
         remaining = unload_models(target)
         cuda_cleared = clear_cuda_cache()
