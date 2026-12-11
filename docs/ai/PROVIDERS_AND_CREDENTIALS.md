@@ -8,13 +8,19 @@ XakuStudio never fakes AI processing, simulates outputs, or claims an unavailabl
 
 | Capability | Provider ID | Target / Features | Credential Required | Hardware / Network |
 |---|---|---|---|---|
-| Speech-to-Text | `faster-whisper` | `zh`, `en`, word timestamps, built-in Silero VAD | None | Local CUDA GPU (`int8_float16`) or CPU fallback |
+| Speech-to-Text | `faster-whisper` | `zh`, `en`, `km`, word timestamps, Silero VAD, confidence scores | None | Local CUDA GPU (`int8_float16`) or CPU fallback |
 | Speaker Diarization | `pyannote-diarization` | Multi-speaker turn detection | `HF_TOKEN` (gated Hugging Face weights) | Local CUDA GPU / CPU |
-| Voice Analysis | `voice-analysis` | Autocorrelation `pitch_hz_avg`, gender presentation + confidence | None | Local CPU (`numpy`) |
-| Audio Separation | `hdemucs-separation` | `HDEMUCS_HIGH_MUSDB_PLUS` 7s overlap-add vocals vs. BGM/SFX separation | None | Local CUDA GPU (4 GB VRAM-safe) or CPU fallback |
-| Translation | `gemini-translation` | Context-aware short-drama translation + glossary injection | `GEMINI_API_KEY` | Network API (`google-genai`) |
-| Text-to-Speech | `edge-neural-tts` | `km-KH-PisethNeural`, `km-KH-SreymomNeural`, `en-US-*`, `zh-CN-*`, rate/pitch control | None | Network (`edge-tts`) |
-| Optional Azure Reserve | — | Reserved credential slot (`AZURE_SPEECH_KEY`) for future provider | `AZURE_SPEECH_KEY` | Network API |
+| Voice Analysis | `voice-analysis` | Autocorrelation `pitch_hz_avg`, 32-dim cosine embedding, speaking rate | None | Local CPU (`numpy`) |
+| Emotion Recognition | `emotion-acoustic-lexical` | Discrete mapping to VoxPocket's 11 emotional styles | None | Local CPU (`numpy`) |
+| Audio Separation | `hdemucs-separation` | `HDEMUCS_HIGH_MUSDB_PLUS` 2-stem or 4-stem separation | None | Local CUDA GPU (4 GB VRAM-safe) or CPU fallback |
+| Cloud Translation | `gemini-translation` | Context-aware short-drama translation, glossary, alternatives | `GEMINI_API_KEY` + user consent | Network API (`google-genai`) |
+| Local Translation | `local-nmt-nllb200` | Offline `facebook/nllb-200-distilled-600M` Seq2Seq translation | None (optional HF token) | Local CUDA FP16 or CPU fallback |
+| Primary Khmer TTS & Cloning | `voxpocket-v6.3` | Khmer/EN TTS, voice cloning, voice design, 11 emotions | `HF_TOKEN` for gated download; none offline | Local CUDA (`fp16`/`fp32`) or CPU fallback |
+| Multilingual / ZH TTS | `edge-neural-tts` | `km-KH-*`, `en-US-*`, `zh-CN-*` (`Xiaoxiao`, `Yunxi`, `Yunjian`, `Xiaoyi`) | None | Network (`edge-tts`) |
+| Voice Conversion | `local-formant-vc` | Spectral-envelope + pitch conversion (separate from TTS cloning) | None | Local CPU (`numpy` / `soxr`) |
+| Burned-In OCR & Masking | `rapidocr-onnxruntime` | Subtitle text detection, solid/blur/pixelate, experimental Telea inpaint | None | Local CPU (`onnxruntime` / `opencv`) |
+| Scene & Visual Characters | `opencv-vision` | Scene cut histograms & face-crop clustering (requires confirmation) | None | Local CPU (`opencv`) |
+| Lip Synchronization | `wav2lip-onnx` | Optional target-character-confirmed lip-sync (requires ONNX weights) | None | Local CUDA / CPU (`onnxruntime`) |
 
 ## 3. Windows Credential Manager Storage
 

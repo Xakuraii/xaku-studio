@@ -6,10 +6,10 @@ XakuStudio is a **local-first Windows 11 Desktop application** designed for vide
 
 | Layer | Directory / Location | Owned Responsibilities |
 |---|---|---|
-| **Rust Core** | `apps/desktop/src-tauri/src/` | Tauri 2 lifecycle, commands, SQLite (SQLx WAL), DAG task scheduler, resource semaphores, range-resumable SHA-256 download manager, Windows Credential Manager store, local HTTP media preview server, and Python worker supervision. |
-| **Python AI Engine** | `engine/python/src/xakustudio/` | Persistent Python `3.12.10` JSON-RPC 2.0 stdio worker, hardware probing, `faster-whisper` STT + VAD, `pyannote.audio` diarization, acoustic voice analysis, Gemini translation, and neural Khmer TTS (`edge-tts`). |
-| **FFmpeg Media Engine** | External `ffmpeg` / `ffprobe` binaries | Stream inspection, non-destructive WAV extraction, waveform peak generation, `rubberband`/`atempo` tempo alignment, `sidechaincompress` audio ducking, `loudnorm`, `libass` subtitle burn-in, and MP4 H.264/AAC encoding (`libx264` / `h264_nvenc`). |
-| **React Workstation UI** | `apps/desktop/src/` & `packages/shared/` | Dark-mode workstation shell with blue primary accent, Zustand UI state, TanStack Query async state, project/transcript/glossary/voice/studio/subtitle/export views. |
+| **Rust Core** | `apps/desktop/src-tauri/src/` | Tauri 2 lifecycle, commands, SQLite (`0001`–`0003` SQLx WAL migrations), DAG task scheduler, resource semaphores, range-resumable SHA-256 download manager, Windows Credential Manager store, local HTTP media preview server, batch queue, settings, and Python worker supervision. |
+| **Python AI Engine** | `engine/python/src/xakustudio/` | Persistent Python `3.12.10` JSON-RPC 2.0 stdio worker, hardware probing, `faster-whisper` STT + VAD, `pyannote.audio` diarization, acoustic embeddings, discrete emotion estimation, Gemini + local NLLB-200 translation, VoxPocket v6.3 + Edge TTS, HDemucs, RapidOCR/masking, scene/visual clustering, gated Wav2Lip, and formant voice conversion. |
+| **FFmpeg Media Engine** | External `ffmpeg` / `ffprobe` binaries | Stream inspection, non-destructive WAV extraction, 720p editing proxies, waveform peak generation, `rubberband`/`atempo` tempo alignment, `sidechaincompress` audio ducking, DSP filters (`afftdn`, 3-band EQ, compressor, `loudnorm`, limiter), `libass` subtitle burn-in, subtitle masking, and MP4/MKV/WebM encoding (`libx264`, `h264_nvenc`, `libx265`, `hevc_nvenc`, `libsvtav1`, `libvpx-vp9`). |
+| **React Workstation UI** | `apps/desktop/src/` & `packages/shared/` | Dark/Light workstation shell with blue primary accent, Zustand state + Undo/Redo history, TanStack Query async state, canvas virtualized timeline, and all 10 localization workspaces (Home, Projects, Auto-Dubbing, Manual Studio, Characters & Voices, Subtitles, Batch Queue, Export & QA, Models, Settings). |
 
 ## 2. Resource-Aware Concurrency & 4 GB VRAM Safety
 

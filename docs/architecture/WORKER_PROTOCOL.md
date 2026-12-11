@@ -99,11 +99,18 @@ XakuStudio runs a **persistent Python `3.12.10` worker** (`python -m xakustudio.
 | `system.self_test` | Incremental progress + cooperative cancellation diagnostic task. |
 | `stt.transcribe` | `faster-whisper` + Silero VAD transcription with word timestamps. |
 | `diarization.run` | `pyannote.audio` speaker diarization on extracted 16 kHz mono WAV. |
-| `voice.analyze` | Acoustic fundamental pitch (`Hz`), gender presentation, and confidence estimation. |
-| `translation.run` | Gemini structured Chinese → Khmer dialogue translation with glossary & scene context. |
-| `tts.list_voices` | Enumerate available target-language neural voices. |
-| `tts.synthesize` | Synthesize single line or batch Khmer speech WAVs (`edge-tts`). |
-| `audio.separate` | `torchaudio` `HDEMUCS_HIGH_MUSDB_PLUS` overlap-add source separation (`bgm_48k.wav` BGM+SFX and `vocals_48k.wav`). |
+| `voice.analyze` | Acoustic fundamental pitch (`Hz`), 32-dim cosine speaker embedding, speaking rate, and gender presentation estimate. |
+| `emotion.analyze` / `emotion.list_styles` | Discrete 11-style emotion classification and documented VoxPocket v6.3 style list. |
+| `translation.run` / `translation.nmt_install` / `translation.nmt_status` / `translation.nmt_remove` | Context-aware Gemini (with consent gate) or offline `facebook/nllb-200-distilled-600M` translation. |
+| `tts.list_voices` | Enumerate available VoxPocket v6.3 and Edge neural voices across Khmer, English, and Chinese. |
+| `tts.synthesize` | Synthesize single line or batch Khmer/English/Chinese speech WAVs via capability-aware TTS router. |
+| `voice.inspect_reference` / `voice.prepare_reference` | Inspect SNR/clipping/duration and trim reference WAVs for authorized VoxPocket cloning. |
+| `model.install` / `model.verify` / `model.load` | On-demand download, verification, and GPU/CPU loading of VoxPocket v6.3 and local models. |
+| `audio.separate` | `torchaudio` `HDEMUCS_HIGH_MUSDB_PLUS` 2-stem or 4-stem overlap-add separation. |
+| `ocr.detect_subtitles` / `ocr.preview_mask` | RapidOCR subtitle scanning and solid/blur/pixelate/experimental Telea frame masking preview. |
+| `vision.detect_scenes` / `vision.cluster_characters` | OpenCV HSV cut detection and face-crop visual clustering. |
+| `lipsync.compatibility` / `lipsync.apply` | Hardware probe and target-character-confirmed optional Wav2Lip synchronization. |
+| `vc.convert` | Local spectral-envelope + pitch voice conversion (separate from TTS cloning). |
 
 ## 5. Custom JSON-RPC Error Codes
 

@@ -11,10 +11,15 @@
 
 Whenever `<repo_root>/engine/python/src` or `<exe_dir>/resources/engine/python/src` exists, Rust prepends it cleanly to `PYTHONPATH` so module resolution succeeds reliably.
 
-## 2. Building a Portable Windows Release Package
+## 2. Building Windows Packages (Portable & NSIS Installer)
+
+Model weights (VoxPocket v6.3, Whisper, Pyannote, NLLB-200, HDemucs) are **never** bundled inside the installer or portable archive; users install only needed models on demand after installation.
 
 ```powershell
-# Assemble dist/XakuStudio-win64/ with release binary, frontend bundle, Python engine, and license notices
+# Build NSIS Windows x64 installer (apps/desktop/src-tauri/target/release/bundle/nsis/XakuStudio_1.0.0_x64-setup.exe)
+npm run tauri:build --workspace=@xakustudio/desktop
+
+# Assemble portable dist/XakuStudio-win64/ with release binary, frontend bundle, Python engine, and license notices
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
 
 # Optional: freeze Python AI worker into resources/xakustudio-worker.exe (requires pyinstaller in .venv)

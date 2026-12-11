@@ -48,6 +48,8 @@ Both paths support background separation, mixing, subtitles, and optional MP4 ex
 - [Documentation Index](docs/README.md)
 - [System Architecture](docs/architecture/SYSTEM_ARCHITECTURE.md)
 - [Worker Protocol Specification](docs/architecture/WORKER_PROTOCOL.md)
+- [VoxPocket v6.3 Integration](docs/ai/VOXPOCKET_INTEGRATION.md)
+- [Benchmarks Report](docs/release/BENCHMARKS.md)
 - [Development Setup](docs/guides/DEVELOPMENT_SETUP.md)
 - [Packaging & Release Guide](docs/release/PACKAGING_AND_RELEASE.md)
 - [Third-Party Licenses](docs/release/THIRD_PARTY_LICENSES.md)

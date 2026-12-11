@@ -1,6 +1,6 @@
 [project]
 name = "xakustudio-engine"
-version = "0.1.0"
+version = "1.0.0"
 description = "XakuStudio Python 3.12.10 AI Worker Engine"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

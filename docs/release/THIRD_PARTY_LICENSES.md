@@ -34,6 +34,12 @@ XakuStudio core code is released under the **MIT License** ([LICENSE](../../LICE
 
 - **Whisper (`Systran/faster-whisper-*` / OpenAI Whisper)**: **MIT License**
 - **`pyannote/speaker-diarization-3.1` / `community-1`**: **CC-BY-4.0 / MIT** (gated on Hugging Face; requires user acceptance of model terms and `HF_TOKEN`).
+- **VoxPocket v6.3 (`muyleanging/VoxPocket-v6`)**: **Apache-2.0 License** — Author: **Ing Muyleang** (gated on Hugging Face; requires accepting upstream terms and `HF_TOKEN`; never redistributed inside the XakuStudio installer).
+- **NLLB-200 Distilled 600M (`facebook/nllb-200-distilled-600M`)**: **CC-BY-NC-4.0** (downloaded on demand for optional offline translation; review non-commercial terms before commercial use).
+- **HDemucs (`HDEMUCS_HIGH_MUSDB_PLUS`)**: Distributed via PyTorch/`torchaudio` model hub (**MIT License** codebase; downloaded on demand).
+- **RapidOCR (`rapidocr-onnxruntime`)**: **Apache-2.0 License** (ONNX Runtime OCR).
+- **OpenCV (`opencv-python`)**: **Apache-2.0 License**.
+- **Wav2Lip (optional user-supplied `.onnx` weights)**: Subject to upstream non-commercial/research license when supplied locally by the user.
 
 ## 5. Media Engine & Typography
 
