@@ -45,6 +45,10 @@ class _TranslatedLineSchema(BaseModel):
         default="",
         description="Optional short localization note (e.g. pronoun/tone choice).",
     )
+    alternatives: list[str] = Field(
+        default_factory=list,
+        description="Up to 2 concise spoken alternatives when requested or helpful for timing.",
+    )
 
 
 class _TranslationBatchSchema(BaseModel):
@@ -58,34 +62,53 @@ def build_translation_prompts(
     glossary: list[dict[str, str]],
     scene_context: str,
     previous_context: list[dict[str, str]],
+    custom_instructions: str = "",
+    following_context: list[dict[str, str]] | None = None,
+    include_alternatives: bool = False,
 ) -> tuple[str, str]:
-    """Construct system instruction and user prompt preserving character and glossary context."""
+    """Construct system instruction and user prompt preserving character, emotion, and glossary context."""
     src_name = LANG_NAMES.get(source_lang, source_lang)
     tgt_name = LANG_NAMES.get(target_lang, target_lang)
+
+    extra_rule = (
+        f"\n6. Additional user instructions: {custom_instructions.strip()}"
+        if custom_instructions.strip()
+        else ""
+    )
+    alt_rule = (
+        "\n7. Include up to 2 concise spoken `alternatives` per segment (especially shorter timing-friendly phrasings)."
+        if include_alternatives
+        else ""
+    )
 
     system_instruction = (
         f"You are an expert drama localization writer translating spoken {src_name} dialogue "
         f"into natural, conversational {tgt_name} for voice dubbing.\n"
         "Rules:\n"
         "1. Translate meaning, emotional tone, and interpersonal relationships naturally — NEVER translate literally word-for-word.\n"
-        "2. Respect character gender presentation and hierarchy when selecting Khmer pronouns/honorifics.\n"
-        "3. Keep line length speakable within each segment's duration window (start_ms to end_ms).\n"
+        "2. Respect character gender presentation, formality, relationships, and hierarchy when selecting Khmer pronouns/honorifics.\n"
+        "3. Keep line length speakable within each segment's duration window (start_ms to end_ms) without inventing dialogue.\n"
         "4. Strictly follow any provided glossary terms and character names.\n"
-        "5. Return one translation entry for EVERY input segment_id in the exact JSON schema."
+        f"5. Return one translation entry for EVERY input segment_id in the exact JSON schema.{extra_rule}{alt_rule}"
     )
 
-    payload_obj = {
+    payload_obj: dict[str, Any] = {
         "source_language": src_name,
         "target_language": tgt_name,
         "scene_context": scene_context.strip(),
         "glossary": glossary,
         "preceding_dialogue_context": previous_context,
+        "following_dialogue_context": following_context or [],
         "segments_to_translate": [
             {
                 "segment_id": it.segment_id,
                 "segment_index": it.segment_index,
                 "speaker": it.speaker_name,
                 "voice_presentation": it.voice_presentation,
+                "emotion": it.emotion,
+                "formality": it.formality,
+                "relationships": it.character_relationships,
+                "custom_instructions": it.custom_instructions,
                 "duration_ms": max(100, it.end_ms - it.start_ms),
                 "source_text": it.source_text,
             }
@@ -119,6 +142,11 @@ class GeminiTranslationProvider(TranslationProvider):
         if not api_key:
             raise MissingCredentialError(self.provider_id, "GEMINI_API_KEY")
 
+        if options.get("require_consent") and not options.get("cloud_consent"):
+            raise TaskExecutionError(
+                "Cloud translation with Gemini requires explicit user consent before sending project dialogue."
+            )
+
         from google import genai
 
         model = str(options.get("model") or "gemini-4-hydrogen")
@@ -129,6 +157,9 @@ class GeminiTranslationProvider(TranslationProvider):
             glossary=glossary,
             scene_context=scene_context,
             previous_context=previous_context,
+            custom_instructions=str(options.get("custom_instructions") or ""),
+            following_context=options.get("following_context") or [],
+            include_alternatives=bool(options.get("include_alternatives", False)),
         )
 
         client = genai.Client(api_key=api_key)
@@ -174,13 +205,14 @@ class GeminiTranslationProvider(TranslationProvider):
                     segment_id=it.segment_id,
                     translated_text=matched.translated_text.strip(),
                     notes=matched.notes.strip(),
+                    alternatives=[a.strip() for a in matched.alternatives if a.strip()][:3],
                 )
             )
         return outputs
 
 
 def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
-    """Worker task handler for `translation.run`."""
+    """Worker task handler for `translation.run` across Gemini cloud or local NLLB-200 NMT."""
     source_lang = str(payload.get("source_lang") or "zh").strip()
     target_lang = str(payload.get("target_lang") or "km").strip()
     output_path = str(payload.get("output_path") or "").strip()
@@ -194,6 +226,11 @@ def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any
     credentials = payload.get("credentials") or {}
     glossary = payload.get("glossary") or []
     scene_context = str(payload.get("scene_context") or "")
+    custom_instructions = str(payload.get("custom_instructions") or "")
+    include_alternatives = bool(payload.get("include_alternatives", False))
+    require_consent = bool(payload.get("require_consent", False))
+    cloud_consent = bool(payload.get("cloud_consent", not require_consent))
+    provider_id = str(payload.get("provider_id") or "gemini-translation").strip().lower()
     batch_size = max(1, min(int(payload.get("batch_size") or 20), 50))
     model = str(payload.get("model") or "gemini-4-hydrogen")
 
@@ -206,6 +243,10 @@ def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any
             start_ms=int(s.get("start_ms", 0)),
             end_ms=int(s.get("end_ms", 1000)),
             source_text=str(s.get("source_text") or "").strip(),
+            emotion=str(s.get("emotion") or "Neutral"),
+            formality=str(s.get("formality") or "neutral"),
+            character_relationships=list(s.get("relationships") or []),
+            custom_instructions=str(s.get("custom_instructions") or ""),
         )
         for i, s in enumerate(raw_segments)
         if str(s.get("source_text") or "").strip()
@@ -213,17 +254,33 @@ def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any
     if not items:
         raise TaskExecutionError("All provided segments have empty source text")
 
-    provider = GeminiTranslationProvider()
+    provider: TranslationProvider
+    if provider_id in {"local-nmt-nllb200", "local-nmt", "nllb", "offline"}:
+        from xakustudio.translation.local_nmt_provider import LocalNmtTranslationProvider
+
+        provider = LocalNmtTranslationProvider()
+        model = provider.model_id
+    else:
+        provider = GeminiTranslationProvider()
+        if require_consent and not cloud_consent:
+            raise TaskExecutionError(
+                "Cloud translation with Gemini requires explicit user consent before uploading dialogue."
+            )
+        if not str(credentials.get("GEMINI_API_KEY") or "").strip():
+            raise MissingCredentialError(provider.provider_id, "GEMINI_API_KEY")
+
     if (source_lang, target_lang) not in provider.supported_pairs:
         raise UnsupportedLanguageError(provider.provider_id, source_lang, target_lang)
-    if not str(credentials.get("GEMINI_API_KEY") or "").strip():
-        raise MissingCredentialError(provider.provider_id, "GEMINI_API_KEY")
 
-    all_results: list[dict[str, str]] = []
+    all_results: list[dict[str, Any]] = []
     total = len(items)
     for start in range(0, total, batch_size):
         ctx.check_cancelled()
         chunk = items[start : start + batch_size]
+        following_ctx = [
+            {"speaker": it.speaker_name, "source": it.source_text}
+            for it in items[start + len(chunk) : start + len(chunk) + 2]
+        ]
         prev_ctx = [
             {
                 "speaker": r["speaker_name"],
@@ -240,7 +297,15 @@ def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any
             scene_context=scene_context,
             previous_context=prev_ctx,
             credentials=credentials,
-            options={"model": model},
+            options={
+                "model": model,
+                "custom_instructions": custom_instructions,
+                "following_context": following_ctx,
+                "include_alternatives": include_alternatives,
+                "require_consent": require_consent,
+                "cloud_consent": cloud_consent,
+                "device": payload.get("device", "auto"),
+            },
         )
         ctx.check_cancelled()
         for inp, out in zip(chunk, translated_chunk, strict=True):
@@ -251,6 +316,7 @@ def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any
                     "source_text": inp.source_text,
                     "translated_text": out.translated_text,
                     "notes": out.notes,
+                    "alternatives": out.alternatives,
                 }
             )
         pct = min(99.0, ((start + len(chunk)) / total) * 100.0)
@@ -266,6 +332,7 @@ def handle_translate(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any
                 "segment_id": r["segment_id"],
                 "translated_text": r["translated_text"],
                 "notes": r["notes"],
+                "alternatives": r["alternatives"],
             }
             for r in all_results
         ],

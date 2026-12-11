@@ -141,6 +141,36 @@ def _lazy_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str,
     return handle_audio_separate(payload, ctx)
 
 
+def _lazy_emotion_analyze(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.emotion_provider import handle_emotion_analyze
+
+    return handle_emotion_analyze(payload, ctx)
+
+
+def _lazy_emotion_list_styles(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.voices.emotion_provider import handle_emotion_list_styles
+
+    return handle_emotion_list_styles()
+
+
+def _lazy_install_local_nmt(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.translation.local_nmt_provider import handle_install_local_nmt
+
+    return handle_install_local_nmt(payload, ctx)
+
+
+def _lazy_local_nmt_status(_payload: dict[str, Any], _ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.translation.local_nmt_provider import local_nmt_status
+
+    return local_nmt_status()
+
+
+def _lazy_remove_local_nmt(payload: dict[str, Any], ctx: TaskContext) -> dict[str, Any]:
+    from xakustudio.translation.local_nmt_provider import handle_remove_local_nmt
+
+    return handle_remove_local_nmt(payload, ctx)
+
+
 class WorkerServer:
     """Reads NDJSON JSON-RPC requests from stdin and dispatches handlers."""
 
@@ -174,6 +204,11 @@ class WorkerServer:
             "model.voxpocket_status": _lazy_voxpocket_status,
             "model.voxpocket_load": _lazy_voxpocket_load,
             "model.voxpocket_remove": _lazy_voxpocket_remove,
+            "model.install_local_nmt": _lazy_install_local_nmt,
+            "model.local_nmt_status": _lazy_local_nmt_status,
+            "model.remove_local_nmt": _lazy_remove_local_nmt,
+            "emotion.analyze": _lazy_emotion_analyze,
+            "emotion.list_styles": _lazy_emotion_list_styles,
             "audio.separate": _lazy_audio_separate,
         }
 

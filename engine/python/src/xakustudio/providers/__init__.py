@@ -130,6 +130,54 @@ def build_default_registry() -> ProviderRegistry:
             unavailable_reason=None if genai_ok else "google-genai package not installed",
         )
     )
+    from xakustudio.translation.local_nmt_provider import (
+        NLLB_LICENSE,
+        NLLB_REPO_ID,
+        local_nmt_status,
+    )
+
+    nmt_status = local_nmt_status()
+    nmt_deps_ok = torch_ok and transformers_ok
+    registry.register(
+        ProviderMetadata(
+            provider_id="local-nmt-nllb200",
+            name="NLLB-200 Distilled 600M (Offline Translation)",
+            version="1.0",
+            capability="translation",
+            supported_languages=["zh->km", "zh->en", "en->km", "km->en", "ja->km", "ko->km", "th->km", "vi->km"],
+            supported_features=["offline_inference", "glossary_injection", "cuda_fp16_cpu_fallback"],
+            required_hardware="GPU (4 GB VRAM FP16) or CPU",
+            is_local=True,
+            requires_credential=False,
+            license=NLLB_LICENSE,
+            available=bool(nmt_deps_ok and nmt_status.get("installed")),
+            unavailable_reason=(
+                "torch / transformers not installed"
+                if not nmt_deps_ok
+                else (
+                    None
+                    if nmt_status.get("installed")
+                    else f"Weights not downloaded ({NLLB_REPO_ID})"
+                )
+            ),
+            extra=nmt_status,
+        )
+    )
+    registry.register(
+        ProviderMetadata(
+            provider_id="emotion-acoustic-lexical",
+            name="Acoustic & Lexical Emotion Analyzer",
+            version="1.0.0",
+            capability="emotion",
+            supported_languages=["zh", "km", "en"],
+            supported_features=["voxpocket_11_styles", "acoustic_cues"],
+            required_hardware="CPU",
+            is_local=True,
+            requires_credential=False,
+            license="MIT",
+            available=True,
+        )
+    )
     registry.register(
         ProviderMetadata(
             provider_id="edge-neural-tts",
