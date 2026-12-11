@@ -4,6 +4,7 @@ import {
   Film,
   FolderKanban,
   Home,
+  Layers,
   Settings,
   Sliders,
   Sparkles,
@@ -42,12 +43,8 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Users,
     group: "production",
   },
-  {
-    id: "subtitles",
-    label: "Subtitle Studio",
-    icon: Captions,
-    group: "production",
-  },
+  { id: "subtitles", label: "Subtitle Studio", icon: Captions, group: "production" },
+  { id: "batch", label: "Batch Queue", icon: Layers, group: "production" },
   { id: "export", label: "Export & QA", icon: Film, group: "production" },
   {
     id: "models",
