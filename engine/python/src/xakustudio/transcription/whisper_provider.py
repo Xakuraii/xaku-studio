@@ -14,6 +14,7 @@ import numpy as np
 
 from xakustudio.core.audio import load_wav_mono_float32
 from xakustudio.core.errors import OutOfMemoryError, ProviderUnavailableError, TaskExecutionError
+from xakustudio.core.model_registry import register_loaded_model, unregister_loaded_model
 from xakustudio.core.runtime import configure_windows_dll_paths
 
 if TYPE_CHECKING:
@@ -26,7 +27,10 @@ _MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 def unload_all() -> None:
     """Release cached Whisper models and clear CUDA cache if loaded."""
     with _CACHE_LOCK:
+        keys = list(_MODEL_CACHE.keys())
         _MODEL_CACHE.clear()
+    for model_size, device, _ in keys:
+        unregister_loaded_model(f"faster-whisper:{model_size}:{device}")
     gc.collect()
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():
@@ -76,6 +80,7 @@ def _get_or_load_model(
                 download_root=download_root,
             )
             _MODEL_CACHE[key] = model
+            register_loaded_model(f"faster-whisper:{model_size}:{device}", unload_all)
         return model
 
 

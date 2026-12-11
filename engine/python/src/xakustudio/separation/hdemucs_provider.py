@@ -12,6 +12,7 @@ from xakustudio.core.errors import (
     ProviderUnavailableError,
     TaskExecutionError,
 )
+from xakustudio.core.model_registry import register_loaded_model, unregister_loaded_model
 
 if TYPE_CHECKING:
     from xakustudio.worker.server import TaskContext
@@ -28,13 +29,17 @@ def unload_all() -> None:
     with _MODEL_LOCK:
         _CACHED_MODEL = None
         _CACHED_DEVICE = None
+    unregister_loaded_model("hdemucs-separation")
 
 
 def _select_device(requested: str, torch_mod: Any) -> str:
     req = (requested or "auto").strip().lower()
     if req == "cuda":
         if not torch_mod.cuda.is_available():
-            raise ProviderUnavailableError("CUDA requested for audio separation, but CUDA is unavailable")
+            raise ProviderUnavailableError(
+                "hdemucs-separation",
+                "CUDA requested for audio separation, but CUDA is unavailable",
+            )
         return "cuda"
     if req == "cpu":
         return "cpu"
@@ -53,6 +58,7 @@ def _get_hdemucs_model(device: str) -> tuple[Any, int]:
         model.eval()
         _CACHED_MODEL = model
         _CACHED_DEVICE = device
+        register_loaded_model("hdemucs-separation", unload_all)
         return model, int(bundle.sample_rate)
 
 
@@ -149,7 +155,8 @@ def handle_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str
         import torchaudio  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ProviderUnavailableError(
-            f"PyTorch / torchaudio required for audio separation: {exc}"
+            "hdemucs-separation",
+            f"PyTorch / torchaudio required for audio separation: {exc}",
         ) from exc
 
     device = _select_device(requested_device, torch)
@@ -158,24 +165,38 @@ def handle_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str
     stereo_np, orig_sr = load_wav_stereo_float32(audio_path)
     duration_ms = round((stereo_np.shape[1] / max(1, orig_sr)) * 1000.0)
 
-    try:
-        ctx.emit_progress(10.0, "loading_model", f"Loading HDemucs separator ({device})...")
-        model, model_sr = _get_hdemucs_model(device)
+    def _run_separation(run_device: str) -> tuple[Any, Any]:
+        ctx.emit_progress(10.0, "loading_model", f"Loading HDemucs separator ({run_device})...")
+        model, model_sr = _get_hdemucs_model(run_device)
         mix_tensor = torch.from_numpy(stereo_np)
         if orig_sr != model_sr:
             mix_tensor = torchaudio.functional.resample(mix_tensor, orig_sr, model_sr)
 
-        bgm_tensor, vocals_tensor = separate_sources_chunked(
+        bgm_t, vocals_t = separate_sources_chunked(
             model=model,
             mix=mix_tensor,
             sample_rate=model_sr,
-            device=device,
+            device=run_device,
             ctx=ctx,
         )
-
         if orig_sr != model_sr:
-            bgm_tensor = torchaudio.functional.resample(bgm_tensor, model_sr, orig_sr)
-            vocals_tensor = torchaudio.functional.resample(vocals_tensor, model_sr, orig_sr)
+            bgm_t = torchaudio.functional.resample(bgm_t, model_sr, orig_sr)
+            vocals_t = torchaudio.functional.resample(vocals_t, model_sr, orig_sr)
+        return bgm_t, vocals_t
+
+    try:
+        try:
+            bgm_tensor, vocals_tensor = _run_separation(device)
+        except torch.cuda.OutOfMemoryError as exc:
+            unload_all()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            if requested_device == "auto" and device == "cuda":
+                device = "cpu"
+                ctx.emit_progress(10.0, "fallback_cpu", "CUDA VRAM exhausted; retrying HDemucs on CPU...")
+                bgm_tensor, vocals_tensor = _run_separation("cpu")
+            else:
+                raise OutOfMemoryError(f"CUDA VRAM exhausted during audio separation: {exc}") from exc
 
         target_len = stereo_np.shape[1]
         bgm_np = bgm_tensor[:, :target_len].numpy()
@@ -184,10 +205,6 @@ def handle_audio_separate(payload: dict[str, Any], ctx: TaskContext) -> dict[str
         ctx.emit_progress(92.0, "writing_stems", "Writing separated BGM and vocal stems...")
         save_wav_pcm16(bgm_output_path, bgm_np, orig_sr)
         save_wav_pcm16(vocals_output_path, vocals_np, orig_sr)
-    except torch.cuda.OutOfMemoryError as exc:
-        unload_all()
-        torch.cuda.empty_cache()
-        raise OutOfMemoryError(f"CUDA VRAM exhausted during audio separation: {exc}") from exc
     finally:
         if unload_after:
             unload_all()

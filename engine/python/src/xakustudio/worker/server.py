@@ -14,6 +14,7 @@ from typing import Any, TextIO
 
 from xakustudio.core.capabilities import probe_capabilities
 from xakustudio.core.errors import CancelledError, ProviderUnavailableError, WorkerError
+from xakustudio.core.model_registry import clear_cuda_cache, list_loaded_models, unload_models
 from xakustudio.providers import build_default_registry
 from xakustudio.worker.protocol import (
     INTERNAL_ERROR,
@@ -228,7 +229,7 @@ class WorkerServer:
                 "pid": os.getpid(),
                 "uptime_seconds": round(time.monotonic() - self._started_at, 3),
                 "active_tasks": active_ids,
-                "loaded_models": sorted(self._loaded_models),
+                "loaded_models": list_loaded_models(),
             },
         )
 
@@ -325,32 +326,22 @@ class WorkerServer:
 
     def _handle_model_unload(self, req_id: Any, params: dict[str, Any]) -> None:
         model_id = params.get("model_id")
-        if isinstance(model_id, str) and model_id:
-            self._loaded_models.discard(model_id)
-        else:
-            self._loaded_models.clear()
+        target = model_id if isinstance(model_id, str) and model_id.strip() else None
+        if target is None:
+            # Also invoke legacy unload_all hooks for safety
+            from xakustudio.diarization.pyannote_provider import unload_all as unload_diar
+            from xakustudio.separation.hdemucs_provider import unload_all as unload_sep
+            from xakustudio.transcription.whisper_provider import unload_all as unload_stt
 
-        from xakustudio.diarization.pyannote_provider import unload_all as unload_diar
-        from xakustudio.separation.hdemucs_provider import unload_all as unload_sep
-        from xakustudio.transcription.whisper_provider import unload_all as unload_stt
+            unload_stt()
+            unload_diar()
+            unload_sep()
 
-        unload_stt()
-        unload_diar()
-        unload_sep()
-
-        cuda_cleared = False
-        try:
-            import torch  # type: ignore[import-not-found]
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                cuda_cleared = True
-        except ImportError:
-            pass
-
+        remaining = unload_models(target)
+        cuda_cleared = clear_cuda_cache()
         self._transport.send_result(
             req_id,
-            {"unloaded": True, "cuda_cache_cleared": cuda_cleared, "loaded_models": sorted(self._loaded_models)},
+            {"unloaded": True, "cuda_cache_cleared": cuda_cleared, "loaded_models": remaining},
         )
 
     def _cancel_all_active_tasks(self) -> None:
