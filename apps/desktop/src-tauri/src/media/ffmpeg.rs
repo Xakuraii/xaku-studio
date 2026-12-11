@@ -396,9 +396,12 @@ pub async fn prepare_synced_segment_wav(
     }
 
     let mut filters: Vec<String> = Vec::new();
-    if let Some(tempo) = build_tempo_filter(tempo_ratio, prefer_rubberband) {
+    // Clamp severe time-stretching to preserve intelligible natural speech; excessive mismatches flag QA warnings.
+    let safe_tempo = tempo_ratio.clamp(0.72, 1.35);
+    if let Some(tempo) = build_tempo_filter(safe_tempo, prefer_rubberband) {
         filters.push(tempo);
     }
+    filters.push("afade=t=in:st=0:d=0.010".to_string());
     let clamped_gain = gain_db.clamp(-24.0, 24.0);
     if clamped_gain.abs() >= 0.05 {
         filters.push(format!("volume={clamped_gain:.2}dB"));

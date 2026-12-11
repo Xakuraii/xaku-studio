@@ -65,6 +65,26 @@ pub struct SubtitleExportResult {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentTimingDiagnostic {
+    pub segment_id: String,
+    pub segment_index: i64,
+    pub slot_ms: i64,
+    pub tts_duration_ms: Option<i64>,
+    pub effective_tempo: f64,
+    pub distortion_warning: String,
+    pub suggestion: String,
+    pub overlap_next_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimingAlignmentReport {
+    pub project_id: String,
+    pub segments: Vec<SegmentTimingDiagnostic>,
+    pub excessive_stretch_count: usize,
+    pub overlap_count: usize,
+}
+
 pub fn compute_effective_tempo(seg: &DialogueSegmentRecord) -> f64 {
     match seg.sync_mode.as_str() {
         "fit_tempo" => {
@@ -191,6 +211,75 @@ impl StudioService {
         scheduler
             .enqueue_dag(Some(project_id.to_string()), Some(run_id), nodes)
             .await
+    }
+
+    pub async fn analyze_dialogue_timing(
+        &self,
+        project_id: &str,
+    ) -> Result<TimingAlignmentReport, String> {
+        let segments = self.db.list_dialogue_segments(project_id).await?;
+        let mut diagnostics = Vec::with_capacity(segments.len());
+        let mut excessive_stretch_count = 0usize;
+        let mut overlap_count = 0usize;
+
+        for idx in 0..segments.len() {
+            let seg = &segments[idx];
+            let slot_ms = (seg.end_ms - seg.start_ms).max(1);
+            let tempo = compute_effective_tempo(seg);
+            let raw_ratio = seg
+                .tts_duration_ms
+                .filter(|d| *d > 0)
+                .map(|d| d as f64 / slot_ms as f64)
+                .unwrap_or(tempo);
+
+            let (warning, suggestion) = if raw_ratio > 1.35 || raw_ratio < 0.70 {
+                excessive_stretch_count += 1;
+                (
+                    "excessive".to_string(),
+                    "Generated speech differs significantly from original slot; shorten translation or regenerate at a cleaner pace instead of heavy time-stretching.".to_string(),
+                )
+            } else if raw_ratio > 1.22 || raw_ratio < 0.80 {
+                (
+                    "mild".to_string(),
+                    "Moderate time-stretching applied; review naturalness in preview.".to_string(),
+                )
+            } else {
+                ("none".to_string(), String::new())
+            };
+
+            let overlap_next_ms = if idx + 1 < segments.len() {
+                let next = &segments[idx + 1];
+                let effective_end = if seg.sync_mode == "natural" {
+                    seg.start_ms + seg.tts_duration_ms.unwrap_or(slot_ms)
+                } else {
+                    seg.end_ms
+                };
+                (effective_end - next.start_ms).max(0)
+            } else {
+                0
+            };
+            if overlap_next_ms > 0 {
+                overlap_count += 1;
+            }
+
+            diagnostics.push(SegmentTimingDiagnostic {
+                segment_id: seg.id.clone(),
+                segment_index: seg.segment_index,
+                slot_ms,
+                tts_duration_ms: seg.tts_duration_ms,
+                effective_tempo: (tempo * 1000.0).round() / 1000.0,
+                distortion_warning: warning,
+                suggestion,
+                overlap_next_ms,
+            });
+        }
+
+        Ok(TimingAlignmentReport {
+            project_id: project_id.to_string(),
+            segments: diagnostics,
+            excessive_stretch_count,
+            overlap_count,
+        })
     }
 
     pub async fn sync_segment_preview(

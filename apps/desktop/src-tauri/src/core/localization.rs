@@ -6,10 +6,31 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::database::{AppDatabase, DialogueSegmentRecord, SpeakerRecord, TaskRecord};
+use crate::database::{
+    AppDatabase, DialogueSegmentRecord, SpeakerRecord, TaskRecord, TranslationHistoryRecord,
+    TranslationMemoryRecord,
+};
 use crate::media::preview_server::MediaPreviewServer;
+use crate::resources::credentials::CredentialStore;
 use crate::scheduler::{NativeTaskHandler, NewTaskSpec, ResourceClass, TaskScheduler};
 use crate::worker::WorkerManager;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TranslationOptions {
+    pub provider_id: Option<String>,
+    pub source_lang: Option<String>,
+    pub target_lang: Option<String>,
+    pub custom_instructions: Option<String>,
+    pub include_alternatives: Option<bool>,
+    pub cloud_consent: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmotionStyleInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoicePreset {
@@ -34,6 +55,10 @@ pub struct VoicePreviewResult {
 
 #[derive(Debug, Deserialize)]
 struct TranslationOutputDoc {
+    #[serde(default)]
+    provider_id: String,
+    #[serde(default)]
+    model: String,
     translations: Vec<TranslationOutputItem>,
 }
 
@@ -102,6 +127,15 @@ impl LocalizationService {
         self.scheduler
             .register_native_handler("tts.persist_batch", tts_persist)
             .await;
+
+        let db_emo = self.db.clone();
+        let emo_persist: NativeTaskHandler = Arc::new(move |task| {
+            let db = db_emo.clone();
+            Box::pin(async move { handle_persist_emotions(&db, &task).await })
+        });
+        self.scheduler
+            .register_native_handler("emotion.persist", emo_persist)
+            .await;
     }
 
     pub async fn start_translation(
@@ -110,6 +144,24 @@ impl LocalizationService {
         segment_ids: Option<Vec<String>>,
         scene_context: String,
         model: Option<String>,
+    ) -> Result<Vec<TaskRecord>, String> {
+        self.start_translation_ex(
+            project_id,
+            segment_ids,
+            scene_context,
+            model,
+            TranslationOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn start_translation_ex(
+        &self,
+        project_id: &str,
+        segment_ids: Option<Vec<String>>,
+        scene_context: String,
+        model: Option<String>,
+        options: TranslationOptions,
     ) -> Result<Vec<TaskRecord>, String> {
         let project = self
             .db
@@ -121,10 +173,47 @@ impl LocalizationService {
             return Err("A pipeline run is already queued or running for this project".to_string());
         }
 
+        let provider_id = options
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("gemini-translation")
+            .to_string();
+        let is_local_nmt = provider_id == "local-nmt-nllb200";
+        if !is_local_nmt {
+            let require_consent = self
+                .db
+                .get_setting("require_cloud_consent")
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|v| v == "true");
+            if options.cloud_consent == Some(false)
+                || (require_consent && options.cloud_consent != Some(true))
+            {
+                return Err(
+                    "Explicit user consent is required before sending dialogue to Gemini Cloud Translation (or switch to local NLLB-200).".to_string(),
+                );
+            }
+        }
+
+        let source_lang = options
+            .source_lang
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| project.source_lang.clone());
+        let target_lang = options
+            .target_lang
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| project.target_lang.clone());
+
         let all_segments = self.db.list_dialogue_segments(project_id).await?;
         let speakers = self.db.list_speakers(project_id).await?;
         let speaker_map: HashMap<String, &SpeakerRecord> =
             speakers.iter().map(|s| (s.id.clone(), s)).collect();
+        let chars = self.db.list_characters().await.unwrap_or_default();
+        let char_map: HashMap<String, _> = chars.into_iter().map(|c| (c.id.clone(), c)).collect();
+        let rels = self.db.list_character_relationships().await.unwrap_or_default();
 
         let filter_set = segment_ids.map(|ids| ids.into_iter().collect::<std::collections::HashSet<_>>());
         let selected: Vec<Value> = all_segments
@@ -137,11 +226,46 @@ impl LocalizationService {
             })
             .map(|seg| {
                 let sp = seg.speaker_id.as_ref().and_then(|id| speaker_map.get(id));
+                let ch_id = seg
+                    .character_id
+                    .as_ref()
+                    .or_else(|| sp.and_then(|s| s.character_id.as_ref()));
+                let ch = ch_id.and_then(|id| char_map.get(id));
+                let speaker_rels: Vec<Value> = ch_id
+                    .map(|cid| {
+                        rels.iter()
+                            .filter(|r| &r.character_a_id == cid || &r.character_b_id == cid)
+                            .map(|r| {
+                                let other_id = if &r.character_a_id == cid {
+                                    &r.character_b_id
+                                } else {
+                                    &r.character_a_id
+                                };
+                                let other_name = char_map
+                                    .get(other_id)
+                                    .map(|c| c.name.as_str())
+                                    .unwrap_or("Other character");
+                                json!({
+                                    "with": other_name,
+                                    "relationship": r.relationship_type,
+                                    "formality": r.formality,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let eff_emotion = seg
+                    .emotion_override
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(seg.emotion_est.as_str());
                 json!({
                     "id": seg.id,
                     "segment_index": seg.segment_index,
-                    "speaker_name": sp.map(|s| s.display_name.as_str()).unwrap_or("Speaker"),
+                    "speaker_name": ch.map(|c| c.name.as_str()).unwrap_or_else(|| sp.map(|s| s.display_name.as_str()).unwrap_or("Speaker")),
                     "voice_presentation": sp.map(|s| s.voice_gender_est.as_str()).unwrap_or("uncertain"),
+                    "emotion": eff_emotion,
+                    "relationships": speaker_rels,
                     "start_ms": seg.start_ms,
                     "end_ms": seg.end_ms,
                     "source_text": seg.source_text,
@@ -179,16 +303,24 @@ impl LocalizationService {
             NewTaskSpec {
                 id: trans_id.clone(),
                 task_type: "translation.run".to_string(),
-                resource_class: ResourceClass::NetworkIo,
+                resource_class: if is_local_nmt {
+                    ResourceClass::GpuHeavy
+                } else {
+                    ResourceClass::NetworkIo
+                },
                 input_json: json!({
-                    "source_lang": project.source_lang,
-                    "target_lang": project.target_lang,
+                    "provider_id": provider_id,
+                    "source_lang": source_lang,
+                    "target_lang": target_lang,
                     "output_path": out_path.to_string_lossy(),
                     "segments": selected,
                     "glossary": glossary_json,
                     "scene_context": scene_context,
+                    "custom_instructions": options.custom_instructions.unwrap_or_default(),
+                    "include_alternatives": options.include_alternatives.unwrap_or(false),
+                    "cloud_consent": options.cloud_consent.unwrap_or(true),
                     "model": model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "gemini-4-hydrogen".to_string()),
-                    "credential_keys": ["GEMINI_API_KEY"],
+                    "credential_keys": if is_local_nmt { json!([]) } else { json!(["GEMINI_API_KEY"]) },
                 }),
                 depends_on: vec![],
                 max_retries: 1,
@@ -209,6 +341,271 @@ impl LocalizationService {
         self.scheduler
             .enqueue_dag(Some(project_id.to_string()), Some(run_id), nodes)
             .await
+    }
+
+    pub async fn analyze_emotions(&self, project_id: &str) -> Result<Vec<TaskRecord>, String> {
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| format!("Project '{project_id}' not found"))?;
+        let segments = self.db.list_dialogue_segments(project_id).await?;
+        if segments.is_empty() {
+            return Err("No transcribed dialogue segments available for emotion analysis".to_string());
+        }
+        let speakers = self.db.list_speakers(project_id).await?;
+        let speaker_f0: HashMap<String, Option<f64>> = speakers
+            .into_iter()
+            .map(|s| (s.id, s.pitch_hz_avg))
+            .collect();
+        let assets = self.db.list_media_assets(project_id).await?;
+        let ai_audio = assets
+            .iter()
+            .find(|a| a.role == "extracted_audio_ai")
+            .or_else(|| assets.iter().find(|a| a.role == "extracted_audio_mix"));
+
+        let run_id = Uuid::new_v4().to_string();
+        let dir = Path::new(&project.root_path).join("generated/transcripts");
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| format!("Failed to create generated/transcripts dir: {e}"))?;
+        let emo_path = dir.join(format!("{run_id}_emotion.json"));
+
+        let seg_payload: Vec<Value> = segments
+            .iter()
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "start_ms": s.start_ms,
+                    "end_ms": s.end_ms,
+                    "source_text": s.source_text,
+                    "speaker_id": s.speaker_id,
+                })
+            })
+            .collect();
+        let f0_json: HashMap<String, f64> = speaker_f0
+            .into_iter()
+            .filter_map(|(k, v)| v.map(|f| (k, f)))
+            .collect();
+
+        let analyze_id = Uuid::new_v4().to_string();
+        let persist_id = Uuid::new_v4().to_string();
+        let nodes = vec![
+            NewTaskSpec {
+                id: analyze_id.clone(),
+                task_type: "emotion.analyze".to_string(),
+                resource_class: ResourceClass::CpuLight,
+                input_json: json!({
+                    "audio_path": ai_audio.map(|a| a.file_path.as_str()).unwrap_or(""),
+                    "segments": seg_payload,
+                    "speaker_f0_hz": f0_json,
+                    "output_path": emo_path.to_string_lossy(),
+                }),
+                depends_on: vec![],
+                max_retries: 0,
+            },
+            NewTaskSpec {
+                id: persist_id,
+                task_type: "emotion.persist".to_string(),
+                resource_class: ResourceClass::CpuLight,
+                input_json: json!({
+                    "emotion_path": emo_path.to_string_lossy(),
+                }),
+                depends_on: vec![analyze_id],
+                max_retries: 0,
+            },
+        ];
+        self.scheduler
+            .enqueue_dag(Some(project_id.to_string()), Some(run_id), nodes)
+            .await
+    }
+
+    pub async fn update_segment_emotion(
+        &self,
+        segment_id: &str,
+        emotion_override: Option<String>,
+        style_instruction: Option<String>,
+    ) -> Result<DialogueSegmentRecord, String> {
+        let clean_override = emotion_override
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let clean_inst = style_instruction.unwrap_or_default().trim().to_string();
+        sqlx::query(
+            r#"
+            UPDATE dialogue_segments
+            SET emotion_override = ?1, style_instruction = ?2,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ?3
+            "#,
+        )
+        .bind(&clean_override)
+        .bind(&clean_inst)
+        .bind(segment_id)
+        .execute(self.db.pool())
+        .await
+        .map_err(|e| format!("Failed to update segment emotion: {e}"))?;
+
+        sqlx::query_as::<_, DialogueSegmentRecord>("SELECT * FROM dialogue_segments WHERE id = ?1")
+            .bind(segment_id)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| format!("Failed to reload segment: {e}"))?
+            .ok_or_else(|| format!("Segment '{segment_id}' not found"))
+    }
+
+    pub async fn list_emotion_styles(&self) -> Result<Vec<EmotionStyleInfo>, String> {
+        let res = self
+            .worker
+            .call(
+                "task.run",
+                json!({
+                    "task_id": Uuid::new_v4().to_string(),
+                    "task_type": "emotion.list_styles",
+                    "payload": {},
+                }),
+            )
+            .await?;
+        let val = res
+            .get("output")
+            .and_then(|o| o.get("styles"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        serde_json::from_value(val).map_err(|e| format!("Failed to parse emotion styles: {e}"))
+    }
+
+    pub async fn approve_segment_translation(
+        &self,
+        segment_id: &str,
+        approved: bool,
+    ) -> Result<DialogueSegmentRecord, String> {
+        let seg = sqlx::query_as::<_, DialogueSegmentRecord>(
+            "SELECT * FROM dialogue_segments WHERE id = ?1",
+        )
+        .bind(segment_id)
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|e| format!("Failed to fetch segment: {e}"))?
+        .ok_or_else(|| format!("Segment '{segment_id}' not found"))?;
+
+        let status = if approved { "approved" } else { "edited" };
+        sqlx::query(
+            r#"
+            UPDATE dialogue_segments
+            SET translation_status = ?1,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ?2
+            "#,
+        )
+        .bind(status)
+        .bind(segment_id)
+        .execute(self.db.pool())
+        .await
+        .map_err(|e| format!("Failed to update translation approval status: {e}"))?;
+
+        if approved && !seg.source_text.trim().is_empty() && !seg.translated_text.trim().is_empty() {
+            if let Ok(Some(proj)) = self.db.get_project(&seg.project_id).await {
+                let tm = TranslationMemoryRecord {
+                    id: Uuid::new_v4().to_string(),
+                    source_lang: proj.source_lang,
+                    target_lang: proj.target_lang,
+                    source_text: seg.source_text.trim().to_string(),
+                    target_text: seg.translated_text.trim().to_string(),
+                    context_hash: String::new(),
+                    approved: 1,
+                    usage_count: 1,
+                    updated_at: String::new(),
+                };
+                let _ = self.db.upsert_translation_memory(&tm).await;
+            }
+        }
+
+        sqlx::query_as::<_, DialogueSegmentRecord>("SELECT * FROM dialogue_segments WHERE id = ?1")
+            .bind(segment_id)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| format!("Failed to reload segment: {e}"))?
+            .ok_or_else(|| format!("Segment '{segment_id}' not found"))
+    }
+
+    pub async fn lookup_translation_memory(
+        &self,
+        source_lang: &str,
+        target_lang: &str,
+        query: Option<String>,
+    ) -> Result<Vec<TranslationMemoryRecord>, String> {
+        let rows = self
+            .db
+            .list_translation_memory(source_lang, target_lang)
+            .await?;
+        if let Some(q) = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+            Ok(rows
+                .into_iter()
+                .filter(|r| {
+                    r.source_text.to_lowercase().contains(&q)
+                        || r.target_text.to_lowercase().contains(&q)
+                })
+                .collect())
+        } else {
+            Ok(rows)
+        }
+    }
+
+    pub async fn list_translation_history(
+        &self,
+        segment_id: &str,
+    ) -> Result<Vec<TranslationHistoryRecord>, String> {
+        self.db.list_translation_history(segment_id).await
+    }
+
+    pub async fn get_local_nmt_status(&self) -> Result<Value, String> {
+        let res = self
+            .worker
+            .call(
+                "task.run",
+                json!({
+                    "task_id": Uuid::new_v4().to_string(),
+                    "task_type": "model.local_nmt_status",
+                    "payload": {},
+                }),
+            )
+            .await?;
+        Ok(res.get("output").cloned().unwrap_or(res))
+    }
+
+    pub async fn install_local_nmt(&self) -> Result<Value, String> {
+        let token = CredentialStore::get_secret("HF_TOKEN")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let res = self
+            .worker
+            .call_rpc_with_timeout(
+                "task.run",
+                json!({
+                    "task_id": Uuid::new_v4().to_string(),
+                    "task_type": "model.install_local_nmt",
+                    "payload": { "hf_token": token },
+                }),
+                None,
+            )
+            .await
+            .map_err(|e| format!("[{}] {}", e.code, e.message))?;
+        Ok(res.get("output").cloned().unwrap_or(res))
+    }
+
+    pub async fn remove_local_nmt(&self) -> Result<Value, String> {
+        let res = self
+            .worker
+            .call(
+                "task.run",
+                json!({
+                    "task_id": Uuid::new_v4().to_string(),
+                    "task_type": "model.remove_local_nmt",
+                    "payload": {},
+                }),
+            )
+            .await?;
+        Ok(res.get("output").cloned().unwrap_or(res))
     }
 
     pub async fn list_tts_voices(&self) -> Result<Vec<VoicePreset>, String> {
@@ -592,6 +989,12 @@ pub async fn handle_persist_translations(
     let doc: TranslationOutputDoc = serde_json::from_str(&raw)
         .map_err(|e| ("ParseError".to_string(), format!("Invalid translation JSON: {e}")))?;
 
+    let provider_id = if doc.provider_id.trim().is_empty() {
+        "gemini-translation".to_string()
+    } else {
+        doc.provider_id
+    };
+    let model = doc.model;
     let pairs: Vec<(String, String)> = doc
         .translations
         .into_iter()
@@ -603,7 +1006,67 @@ pub async fn handle_persist_translations(
         .await
         .map_err(|e| ("DatabaseError".to_string(), e))?;
 
-    Ok(json!({ "translated_count": count }))
+    for (seg_id, tr_text) in &pairs {
+        let hist = TranslationHistoryRecord {
+            id: Uuid::new_v4().to_string(),
+            segment_id: seg_id.clone(),
+            translated_text: tr_text.clone(),
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            created_at: String::new(),
+        };
+        let _ = db.insert_translation_history(&hist).await;
+    }
+
+    Ok(json!({ "translated_count": count, "provider_id": provider_id }))
+}
+
+async fn handle_persist_emotions(
+    db: &AppDatabase,
+    task: &TaskRecord,
+) -> Result<Value, (String, String)> {
+    #[derive(Deserialize)]
+    struct EmoDoc {
+        results: Vec<EmoItem>,
+    }
+    #[derive(Deserialize)]
+    struct EmoItem {
+        segment_id: String,
+        emotion_style: String,
+        #[serde(default)]
+        style_instruction: String,
+    }
+    let input: Value = serde_json::from_str(&task.input_json)
+        .map_err(|e| ("InvalidInput".to_string(), format!("Bad input_json: {e}")))?;
+    let emo_path = input
+        .get("emotion_path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ("InvalidInput".to_string(), "Missing emotion_path".to_string()))?;
+    let raw = tokio::fs::read_to_string(emo_path)
+        .await
+        .map_err(|e| ("FileReadError".to_string(), format!("Failed to read emotion JSON: {e}")))?;
+    let doc: EmoDoc = serde_json::from_str(&raw)
+        .map_err(|e| ("ParseError".to_string(), format!("Invalid emotion JSON: {e}")))?;
+    let mut updated = 0usize;
+    for item in doc.results {
+        sqlx::query(
+            r#"
+            UPDATE dialogue_segments
+            SET emotion_est = ?1,
+                style_instruction = CASE WHEN trim(style_instruction) = '' THEN ?2 ELSE style_instruction END,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ?3
+            "#,
+        )
+        .bind(&item.emotion_style)
+        .bind(&item.style_instruction)
+        .bind(&item.segment_id)
+        .execute(db.pool())
+        .await
+        .map_err(|e| ("DatabaseError".to_string(), format!("Failed to persist emotion: {e}")))?;
+        updated += 1;
+    }
+    Ok(json!({ "emotion_analyzed_count": updated }))
 }
 
 async fn handle_persist_tts_batch(
@@ -667,7 +1130,7 @@ async fn prune_preview_cache(cache_dir: &Path, keep: usize) {
         let is_preview = path
             .file_name()
             .and_then(|s| s.to_str())
-            .is_some_and(|n| n.starts_with("voice_preview_") && n.ends_with(".wav"));
+            .is_some_and(|n| n.starts_with("voice-preview-") && n.ends_with(".wav"));
         if !is_preview {
             continue;
         }

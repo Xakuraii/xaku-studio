@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::core::studio::{
     AudioMixResult, AudioMixState, StudioService, SubtitleExportResult, SyncedSegmentAudioResult,
+    TimingAlignmentReport,
 };
 use crate::database::{AppDatabase, DialogueSegmentRecord, SubtitleRecord, SubtitleStyleRecord};
 use crate::media::ffmpeg::AudioMixConfig;
@@ -29,6 +30,14 @@ pub async fn update_segment_sync(
         gain_db,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn analyze_dialogue_timing(
+    service: State<'_, Arc<StudioService>>,
+    project_id: String,
+) -> Result<TimingAlignmentReport, String> {
+    service.analyze_dialogue_timing(&project_id).await
 }
 
 #[tauri::command]

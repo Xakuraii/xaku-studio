@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use core::characters::CharacterService;
 use core::export::ExportService;
 use core::localization::LocalizationService;
 use core::models::ModelManagerService;
@@ -193,6 +194,7 @@ pub fn run() {
                 preview_server.clone(),
                 voices_dir_for_svc,
             );
+            let character_svc = CharacterService::new(db.clone());
             let pipeline_svc = PipelineService::new(
                 db.clone(),
                 Arc::clone(&task_scheduler),
@@ -219,6 +221,7 @@ pub fn run() {
             app.manage(export_svc);
             app.manage(model_manager_svc);
             app.manage(voice_profile_svc);
+            app.manage(character_svc);
             app.manage(pipeline_svc);
 
             tauri::async_runtime::spawn(async move {
@@ -274,6 +277,7 @@ pub fn run() {
             commands::scheduler::resume_asset_download,
             commands::scheduler::cancel_asset_download,
             commands::transcription::start_transcription,
+            commands::transcription::retranscribe_segment,
             commands::transcription::get_transcript,
             commands::transcription::update_segment_text,
             commands::transcription::update_segment_speaker,
@@ -282,8 +286,30 @@ pub fn run() {
             commands::transcription::set_speaker_voice_presentation,
             commands::transcription::merge_speakers,
             commands::transcription::split_segment,
+            commands::transcription::merge_segments,
+            commands::transcription::search_replace_transcript,
+            commands::transcription::update_segment_timestamps,
+            commands::transcription::export_transcript,
+            commands::transcription::import_transcript,
+            commands::characters::list_characters,
+            commands::characters::upsert_character,
+            commands::characters::delete_character,
+            commands::characters::upsert_character_relationship,
+            commands::characters::delete_character_relationship,
+            commands::characters::link_speaker_to_character,
+            commands::characters::suggest_character_matches,
+            commands::characters::list_character_dialogue_history,
             commands::localization::start_translation,
             commands::localization::update_segment_translation,
+            commands::localization::approve_segment_translation,
+            commands::localization::lookup_translation_memory,
+            commands::localization::list_translation_history,
+            commands::localization::analyze_project_emotions,
+            commands::localization::update_segment_emotion,
+            commands::localization::list_emotion_styles,
+            commands::localization::get_local_nmt_status,
+            commands::localization::install_local_nmt,
+            commands::localization::remove_local_nmt,
             commands::localization::list_glossary,
             commands::localization::upsert_glossary_entry,
             commands::localization::delete_glossary_entry,
@@ -293,6 +319,7 @@ pub fn run() {
             commands::localization::synthesize_project_tts,
             commands::localization::synthesize_segment_tts,
             commands::localization::get_segment_audio_urls,
+            commands::studio::analyze_dialogue_timing,
             commands::studio::update_segment_sync,
             commands::studio::sync_segment_preview,
             commands::studio::get_audio_mix_state,
@@ -313,6 +340,7 @@ pub fn run() {
             commands::pipeline::get_auto_dub_status,
             commands::pipeline::resume_auto_dub_pipeline,
             commands::pipeline::cancel_auto_dub_pipeline,
+            commands::pipeline::rerun_pipeline_stage,
             commands::models::list_model_catalog,
             commands::models::install_voxpocket_model,
             commands::models::verify_voxpocket_model,

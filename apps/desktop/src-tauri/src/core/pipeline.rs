@@ -30,6 +30,26 @@ pub struct AutoDubConfig {
     pub export_config: VideoExportConfig,
     #[serde(default)]
     pub separate_audio: bool,
+    #[serde(default)]
+    pub translation_provider_id: String,
+    #[serde(default)]
+    pub cloud_consent: Option<bool>,
+    #[serde(default = "default_true")]
+    pub analyze_emotions: bool,
+    #[serde(default)]
+    pub pause_after_transcription: bool,
+    #[serde(default)]
+    pub pause_after_translation: bool,
+    #[serde(default)]
+    pub custom_instructions: String,
+    #[serde(default)]
+    pub source_lang: Option<String>,
+    #[serde(default)]
+    pub target_lang: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AutoDubConfig {
@@ -44,6 +64,14 @@ impl Default for AutoDubConfig {
             auto_export: true,
             export_config: VideoExportConfig::default(),
             separate_audio: false,
+            translation_provider_id: "gemini-translation".to_string(),
+            cloud_consent: None,
+            analyze_emotions: true,
+            pause_after_transcription: false,
+            pause_after_translation: false,
+            custom_instructions: String::new(),
+            source_lang: None,
+            target_lang: None,
         }
     }
 }
@@ -57,6 +85,10 @@ pub struct AutoDubRunStatus {
     pub completed_steps: usize,
     pub total_steps: usize,
     pub can_resume: bool,
+    #[serde(default)]
+    pub paused_for_review: bool,
+    #[serde(default)]
+    pub estimated_remaining_seconds: Option<f64>,
     pub tasks: Vec<TaskRecord>,
     pub latest_export_id: Option<String>,
     pub latest_export_status: Option<String>,
@@ -145,6 +177,22 @@ impl PipelineService {
         });
         self.scheduler
             .register_native_handler("pipeline.mix_and_subtitles", mix_handler)
+            .await;
+
+        let svc_emo = Arc::clone(self);
+        let emo_handler: NativeTaskHandler = Arc::new(move |task| {
+            let s = Arc::clone(&svc_emo);
+            Box::pin(async move { s.handle_analyze_emotions(&task).await })
+        });
+        self.scheduler
+            .register_native_handler("pipeline.analyze_emotions", emo_handler)
+            .await;
+
+        let gate_handler: NativeTaskHandler = Arc::new(move |task| {
+            Box::pin(async move { handle_review_gate(&task).await })
+        });
+        self.scheduler
+            .register_native_handler("pipeline.review_gate", gate_handler)
             .await;
     }
 
@@ -347,6 +395,75 @@ impl PipelineService {
         if self.db.has_active_project_tasks(project_id).await? {
             return Err("Pipeline already has active running or queued tasks".to_string());
         }
+        // Release any manual review checkpoint blocking this run.
+        sqlx::query(
+            r#"
+            UPDATE tasks
+            SET status = 'completed', progress = 100.0,
+                stage_message = 'Review checkpoint approved',
+                error_code = NULL, error_message = NULL,
+                completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE pipeline_run_id = ?1
+              AND task_type = 'pipeline.review_gate'
+              AND status IN ('failed', 'interrupted', 'cancelled')
+            "#,
+        )
+        .bind(&target_run)
+        .execute(self.db.pool())
+        .await
+        .map_err(|e| format!("Failed to approve review checkpoint: {e}"))?;
+
+        self.scheduler.resume_pipeline_run(&target_run).await?;
+        self.get_status(project_id).await
+    }
+
+    pub async fn rerun_stage(
+        &self,
+        project_id: &str,
+        stage: &str,
+    ) -> Result<AutoDubRunStatus, String> {
+        let target_run = self.current_run(project_id, None).await?;
+        if self.db.has_active_project_tasks(project_id).await? {
+            return Err("Pipeline already has active running or queued tasks".to_string());
+        }
+        let tasks = self.db.list_run_tasks(&target_run).await?;
+        let match_types: &[&str] = match stage.trim().to_ascii_lowercase().as_str() {
+            "transcription" | "stt" => &["stt.transcribe", "transcript.persist"],
+            "diarization" => &["diarization.run", "voice.analyze", "speakers.apply"],
+            "emotion" => &["pipeline.analyze_emotions"],
+            "translation" => &["pipeline.translate"],
+            "tts" | "voice" => &["pipeline.synthesize_tts"],
+            "separation" => &["audio.separate", "audio.persist_stems"],
+            "mix" | "subtitles" => &["pipeline.mix_and_subtitles"],
+            "export" => &["export.render"],
+            other => {
+                return Err(format!("Unknown pipeline stage '{other}'"));
+            }
+        };
+
+        let anchor = tasks
+            .iter()
+            .find(|t| match_types.contains(&t.task_type.as_str()))
+            .ok_or_else(|| format!("Stage '{stage}' was not part of the latest pipeline run"))?;
+
+        let mut invalidated_ids = self.db.invalidate_downstream_tasks(&anchor.id).await?;
+        invalidated_ids.push(anchor.id.clone());
+        for tid in invalidated_ids {
+            sqlx::query(
+                r#"
+                UPDATE tasks
+                SET status = 'failed', progress = 0.0, invalidated = 0,
+                    error_code = 'StageRerunRequested',
+                    error_message = 'Marked for selective stage rerun'
+                WHERE id = ?1 AND task_type != 'pipeline.review_gate'
+                "#,
+            )
+            .bind(&tid)
+            .execute(self.db.pool())
+            .await
+            .map_err(|e| format!("Failed to reset stage task '{tid}': {e}"))?;
+        }
+
         self.scheduler.resume_pipeline_run(&target_run).await?;
         self.get_status(project_id).await
     }
@@ -422,6 +539,115 @@ impl PipelineService {
         }))
     }
 
+    async fn handle_analyze_emotions(&self, task: &TaskRecord) -> Result<Value, (String, String)> {
+        let input: Value = serde_json::from_str(&task.input_json)
+            .map_err(|e| ("InvalidInput".to_string(), e.to_string()))?;
+        let project_id = input
+            .get("project_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ("InvalidInput".to_string(), "Missing project_id".to_string()))?;
+        let out_path = input
+            .get("output_path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ("InvalidInput".to_string(), "Missing output_path".to_string()))?;
+
+        let segments = self
+            .db
+            .list_dialogue_segments(project_id)
+            .await
+            .map_err(|e| ("DatabaseError".to_string(), e))?;
+        if segments.is_empty() {
+            return Ok(json!({ "analyzed_count": 0 }));
+        }
+        let speakers = self
+            .db
+            .list_speakers(project_id)
+            .await
+            .map_err(|e| ("DatabaseError".to_string(), e))?;
+        let speaker_f0: HashMap<String, f64> = speakers
+            .into_iter()
+            .filter_map(|s| s.pitch_hz_avg.map(|f| (s.id, f)))
+            .collect();
+        let assets = self
+            .db
+            .list_media_assets(project_id)
+            .await
+            .map_err(|e| ("DatabaseError".to_string(), e))?;
+        let audio_path = assets
+            .iter()
+            .find(|a| a.role == "extracted_audio_ai")
+            .or_else(|| assets.iter().find(|a| a.role == "extracted_audio_mix"))
+            .map(|a| a.file_path.clone())
+            .unwrap_or_default();
+
+        let seg_payload: Vec<Value> = segments
+            .iter()
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "start_ms": s.start_ms,
+                    "end_ms": s.end_ms,
+                    "source_text": s.source_text,
+                    "speaker_id": s.speaker_id,
+                })
+            })
+            .collect();
+
+        let res = self
+            .worker
+            .call_rpc_with_timeout(
+                "task.run",
+                json!({
+                    "task_id": task.id,
+                    "task_type": "emotion.analyze",
+                    "payload": {
+                        "audio_path": audio_path,
+                        "segments": seg_payload,
+                        "speaker_f0_hz": speaker_f0,
+                        "output_path": out_path,
+                    }
+                }),
+                None,
+            )
+            .await
+            .map_err(|e| ("EmotionAnalysisError".to_string(), e.message))?;
+
+        let empty_arr: Vec<Value> = Vec::new();
+        let results = res
+            .get("output")
+            .and_then(|o| o.get("results"))
+            .and_then(Value::as_array)
+            .unwrap_or(&empty_arr);
+        for item in results {
+            let Some(seg_id) = item.get("segment_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let emo = item
+                .get("emotion_style")
+                .and_then(Value::as_str)
+                .unwrap_or("Neutral");
+            let inst = item
+                .get("style_instruction")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let _ = sqlx::query(
+                r#"
+                UPDATE dialogue_segments
+                SET emotion_est = ?1,
+                    style_instruction = CASE WHEN trim(style_instruction) = '' THEN ?2 ELSE style_instruction END,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ?3
+                "#,
+            )
+            .bind(emo)
+            .bind(inst)
+            .bind(seg_id)
+            .execute(self.db.pool())
+            .await;
+        }
+        Ok(json!({ "analyzed_count": results.len() }))
+    }
+
     async fn handle_translate(&self, task: &TaskRecord) -> Result<Value, (String, String)> {
         let input: Value = serde_json::from_str(&task.input_json)
             .map_err(|e| ("InvalidInput".to_string(), e.to_string()))?;
@@ -437,23 +663,52 @@ impl PipelineService {
             .get("scene_context")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let custom_instructions = input
+            .get("custom_instructions")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let provider_id = input
+            .get("translation_provider_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("gemini-translation");
+        let is_local_nmt = provider_id == "local-nmt-nllb200";
+        let cloud_consent = input.get("cloud_consent").and_then(Value::as_bool);
         let model = input
             .get("model")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("gemini-4-hydrogen");
 
-        let api_key = CredentialStore::get_secret("GEMINI_API_KEY")
-            .ok()
-            .flatten()
-            .filter(|k| !k.trim().is_empty())
-            .ok_or_else(|| {
-                (
-                    "MissingCredential".to_string(),
-                    "GEMINI_API_KEY is not configured in Models & Providers. Add it and click Resume Pipeline."
-                        .to_string(),
-                )
-            })?;
+        let api_key = if is_local_nmt {
+            String::new()
+        } else {
+            let require_consent = self
+                .db
+                .get_setting("require_cloud_consent")
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|v| v == "true");
+            if cloud_consent == Some(false) || (require_consent && cloud_consent != Some(true)) {
+                return Err((
+                    "ConsentRequired".to_string(),
+                    "Explicit user consent is required before sending dialogue to Gemini Cloud Translation (or choose local NLLB-200).".to_string(),
+                ));
+            }
+            CredentialStore::get_secret("GEMINI_API_KEY")
+                .ok()
+                .flatten()
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| {
+                    (
+                        "MissingCredential".to_string(),
+                        "GEMINI_API_KEY is not configured in Models & Providers. Add it and click Resume Pipeline."
+                            .to_string(),
+                    )
+                })?
+        };
 
         let project = self
             .db
@@ -461,6 +716,19 @@ impl PipelineService {
             .await
             .map_err(|e| ("DatabaseError".to_string(), e))?
             .ok_or_else(|| ("NotFound".to_string(), format!("Project '{project_id}' not found")))?;
+        let source_lang = input
+            .get("source_lang")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&project.source_lang)
+            .to_string();
+        let target_lang = input
+            .get("target_lang")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&project.target_lang)
+            .to_string();
+
         let segments = self
             .db
             .list_dialogue_segments(project_id)
@@ -479,11 +747,17 @@ impl PipelineService {
             .filter(|s| !s.source_text.trim().is_empty())
             .map(|seg| {
                 let sp = seg.speaker_id.as_ref().and_then(|id| speaker_map.get(id));
+                let eff_emotion = seg
+                    .emotion_override
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(seg.emotion_est.as_str());
                 json!({
                     "id": seg.id,
                     "segment_index": seg.segment_index,
                     "speaker_name": sp.map(|s| s.display_name.as_str()).unwrap_or("Speaker"),
                     "voice_presentation": sp.map(|s| s.voice_gender_est.as_str()).unwrap_or("uncertain"),
+                    "emotion": eff_emotion,
                     "start_ms": seg.start_ms,
                     "end_ms": seg.end_ms,
                     "source_text": seg.source_text,
@@ -526,14 +800,17 @@ impl PipelineService {
                     "task_id": task.id,
                     "task_type": "translation.run",
                     "payload": {
-                        "source_lang": project.source_lang,
-                        "target_lang": project.target_lang,
+                        "provider_id": provider_id,
+                        "source_lang": source_lang,
+                        "target_lang": target_lang,
                         "output_path": out_path,
                         "segments": seg_payload,
                         "glossary": glossary_json,
                         "scene_context": scene_context,
+                        "custom_instructions": custom_instructions,
+                        "cloud_consent": cloud_consent.unwrap_or(true),
                         "model": model,
-                        "credentials": { "GEMINI_API_KEY": api_key },
+                        "credentials": if is_local_nmt { json!({}) } else { json!({ "GEMINI_API_KEY": api_key }) },
                     }
                 }),
                 None,
@@ -880,6 +1157,18 @@ async fn source_dialogue_tasks(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| preset_to_whisper_model(&project.preset).to_string());
 
+    let emo_path = transcripts_dir.join(format!("{run_id}_emotion.json"));
+    let src_lang = config
+        .source_lang
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&project.source_lang);
+    let tgt_lang = config
+        .target_lang
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&project.target_lang);
+
     let stt_id = Uuid::new_v4().to_string();
     let persist_stt_id = Uuid::new_v4().to_string();
     let mut nodes = vec![
@@ -890,7 +1179,7 @@ async fn source_dialogue_tasks(
             input_json: json!({
                 "audio_path": audio_path,
                 "output_path": stt_path.to_string_lossy(),
-                "language": project.source_lang,
+                "language": src_lang,
                 "model_size": model_size,
                 "device": "auto",
                 "unload_after": true,
@@ -960,22 +1249,91 @@ async fn source_dialogue_tasks(
         id
     };
 
+    let mut pre_trans_dep = speakers_ready_id;
+    if config.analyze_emotions {
+        let emo_id = Uuid::new_v4().to_string();
+        nodes.push(NewTaskSpec {
+            id: emo_id.clone(),
+            task_type: "pipeline.analyze_emotions".to_string(),
+            resource_class: ResourceClass::CpuLight,
+            input_json: json!({
+                "project_id": project.id,
+                "output_path": emo_path.to_string_lossy(),
+            }),
+            depends_on: vec![pre_trans_dep],
+            max_retries: 0,
+        });
+        pre_trans_dep = emo_id;
+    }
+
+    if config.pause_after_transcription {
+        let gate_stt_id = Uuid::new_v4().to_string();
+        nodes.push(NewTaskSpec {
+            id: gate_stt_id.clone(),
+            task_type: "pipeline.review_gate".to_string(),
+            resource_class: ResourceClass::CpuLight,
+            input_json: json!({
+                "stage": "transcription",
+            }),
+            depends_on: vec![pre_trans_dep],
+            max_retries: 0,
+        });
+        pre_trans_dep = gate_stt_id;
+    }
+
     let translate_id = Uuid::new_v4().to_string();
+    let trans_resource = if config.translation_provider_id == "local-nmt-nllb200" {
+        ResourceClass::GpuHeavy
+    } else {
+        ResourceClass::NetworkIo
+    };
 
     nodes.push(NewTaskSpec {
         id: translate_id.clone(),
         task_type: "pipeline.translate".to_string(),
-        resource_class: ResourceClass::NetworkIo,
+        resource_class: trans_resource,
         input_json: json!({
             "project_id": project.id,
             "output_path": trans_path.to_string_lossy(),
             "scene_context": config.scene_context,
+            "custom_instructions": config.custom_instructions,
+            "translation_provider_id": config.translation_provider_id,
+            "cloud_consent": config.cloud_consent,
+            "source_lang": src_lang,
+            "target_lang": tgt_lang,
             "model": config.translation_model,
         }),
-        depends_on: vec![speakers_ready_id],
+        depends_on: vec![pre_trans_dep],
         max_retries: 1,
     });
-    Ok((nodes, translate_id))
+
+    let mut ready_for_tts = translate_id;
+    if config.pause_after_translation {
+        let gate_tr_id = Uuid::new_v4().to_string();
+        nodes.push(NewTaskSpec {
+            id: gate_tr_id.clone(),
+            task_type: "pipeline.review_gate".to_string(),
+            resource_class: ResourceClass::CpuLight,
+            input_json: json!({
+                "stage": "translation",
+            }),
+            depends_on: vec![ready_for_tts],
+            max_retries: 0,
+        });
+        ready_for_tts = gate_tr_id;
+    }
+    Ok((nodes, ready_for_tts))
+}
+
+async fn handle_review_gate(task: &TaskRecord) -> Result<Value, (String, String)> {
+    let stage = serde_json::from_str::<Value>(&task.input_json)
+        .ok()
+        .and_then(|v| v.get("stage").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "checkpoint".to_string());
+    Err((
+        "ReviewCheckpoint".to_string(),
+        format!("Paused for manual {stage} review. Edit segments, then click Resume Pipeline."),
+    ))
 }
 
 pub fn pick_voice_for_speaker<'a>(
@@ -1030,6 +1388,8 @@ pub fn compute_run_status(
             completed_steps: 0,
             total_steps: 0,
             can_resume: false,
+            paused_for_review: false,
+            estimated_remaining_seconds: None,
             tasks,
             latest_export_id,
             latest_export_status,
@@ -1052,6 +1412,11 @@ pub fn compute_run_status(
     let overall_progress = (sum_progress / total_steps as f64).clamp(0.0, 100.0);
 
     let statuses: HashSet<&str> = tasks.iter().map(|t| t.status.as_str()).collect();
+    let paused_for_review = tasks.iter().any(|t| {
+        t.task_type == "pipeline.review_gate"
+            && t.status == "failed"
+            && t.error_code.as_deref() == Some("ReviewCheckpoint")
+    });
     let can_resume = tasks
         .iter()
         .any(|t| matches!(t.status.as_str(), "failed" | "cancelled" | "interrupted"));
@@ -1060,6 +1425,8 @@ pub fn compute_run_status(
         "running"
     } else if completed_steps == total_steps {
         "completed"
+    } else if paused_for_review {
+        "paused_review"
     } else if statuses.contains("failed") {
         "failed"
     } else if statuses.contains("interrupted") {
@@ -1070,6 +1437,25 @@ pub fn compute_run_status(
         "idle"
     };
 
+    let measured_durations: Vec<f64> = tasks
+        .iter()
+        .filter(|t| t.status == "completed")
+        .filter_map(|t| {
+            let s = parse_iso8601_epoch_secs(t.started_at.as_deref()?)?;
+            let e = parse_iso8601_epoch_secs(t.completed_at.as_deref()?)?;
+            (e >= s).then_some((e - s).max(0.05))
+        })
+        .collect();
+    let estimated_remaining_seconds = if (overall_status == "running" || overall_status == "paused_review")
+        && !measured_durations.is_empty()
+        && total_steps > completed_steps
+    {
+        let avg = measured_durations.iter().sum::<f64>() / measured_durations.len() as f64;
+        Some(((avg * (total_steps - completed_steps) as f64) * 10.0).round() / 10.0)
+    } else {
+        None
+    };
+
     AutoDubRunStatus {
         pipeline_run_id: run_id,
         project_id: project_id.to_string(),
@@ -1078,8 +1464,30 @@ pub fn compute_run_status(
         completed_steps,
         total_steps,
         can_resume,
+        paused_for_review,
+        estimated_remaining_seconds,
         tasks,
         latest_export_id,
         latest_export_status,
     }
+}
+
+fn parse_iso8601_epoch_secs(ts: &str) -> Option<f64> {
+    let clean = ts.trim().trim_end_matches('Z');
+    let (date_part, time_part) = clean.split_once('T')?;
+    let mut d_parts = date_part.split('-');
+    let y: i64 = d_parts.next()?.parse().ok()?;
+    let m: i64 = d_parts.next()?.parse().ok()?;
+    let d: i64 = d_parts.next()?.parse().ok()?;
+    let mut t_parts = time_part.split(':');
+    let h: i64 = t_parts.next()?.parse().ok()?;
+    let min: i64 = t_parts.next()?.parse().ok()?;
+    let sec: f64 = t_parts.next()?.parse().ok()?;
+    let adj_y = if m <= 2 { y - 1 } else { y };
+    let era = adj_y.div_euclid(400);
+    let yoe = adj_y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + h * 3_600 + min * 60) as f64 + sec)
 }
